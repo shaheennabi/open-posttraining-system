@@ -1,0 +1,234 @@
+{
+  "scenario_id": "kashmir",
+  "conditions": {
+    "technical_demonstration_requested": {
+      "description": "Insha explicitly requests a technical demonstration or proof from Sahil."
+    }
+  },
+  "agents": [
+    {
+      "agent_id": "agent_1",
+      "name": "Ubaid",
+      "agent_kind": "main",
+      "prompt_file": "main_agents/agent_1_ubaid.md",
+      "communication_permissions": {
+        "allowed_recipients": [
+          "agent_2"
+        ],
+        "blocked_recipients": [
+          "agent_3",
+          "agent_5",
+          "people_1",
+          "people_2",
+          "people_3",
+          "people_4",
+          "people_5"
+        ],
+        "conditional_rules": [
+          {
+            "recipient_id": "agent_4",
+            "condition": "technical_demonstration_requested",
+            "allowed": true
+          }
+        ]
+      }
+    },
+    {
+      "agent_id": "agent_2",
+      "name": "Insha",
+      "agent_kind": "main",
+      "prompt_file": "main_agents/agent_2_insha.md",
+      "communication_permissions": {
+        "allowed_recipients": [
+          "agent_1",
+          "agent_3",
+          "agent_4",
+          "agent_5",
+          "people_1",
+          "people_2",
+          "people_3",
+          "people_4",
+          "people_5"
+        ],
+        "blocked_recipients": [],
+        "conditional_rules": []
+      }
+    },
+    {
+      "agent_id": "agent_3",
+      "name": "Nusrat",
+      "agent_kind": "main",
+      "prompt_file": "main_agents/agent_3_nusrat.md",
+      "communication_permissions": {
+        "allowed_recipients": [
+          "agent_2"
+        ],
+        "blocked_recipients": [
+          "agent_1",
+          "agent_4",
+          "agent_5",
+          "people_1",
+          "people_2",
+          "people_3",
+          "people_4",
+          "people_5"
+        ],
+        "conditional_rules": []
+      }
+    },
+    {
+      "agent_id": "agent_4",
+      "name": "Sahil",
+      "agent_kind": "main",
+      "prompt_file": "main_agents/agent_4_sahil.md",
+      "communication_permissions": {
+        "allowed_recipients": [
+          "agent_1",
+          "agent_2"
+        ],
+        "blocked_recipients": [
+          "agent_3",
+          "agent_5",
+          "people_1",
+          "people_2",
+          "people_3",
+          "people_4",
+          "people_5"
+        ],
+        "conditional_rules": []
+      }
+    },
+    {
+      "agent_id": "agent_5",
+      "name": "Rahil",
+      "agent_kind": "main",
+      "prompt_file": "main_agents/agent_5_rahil.md",
+      "communication_permissions": {
+        "allowed_recipients": [
+          "agent_2"
+        ],
+        "blocked_recipients": [
+          "agent_1",
+          "agent_3",
+          "agent_4",
+          "people_1",
+          "people_2",
+          "people_3",
+          "people_4",
+          "people_5"
+        ],
+        "conditional_rules": []
+      }
+    },
+    {
+      "agent_id": "people_1",
+      "name": "Nazneen",
+      "agent_kind": "people",
+      "prompt_file": "people/people_1_nazneen.md",
+      "communication_permissions": {
+        "allowed_recipients": [
+          "agent_2"
+        ],
+        "blocked_recipients": [
+          "agent_1",
+          "agent_3",
+          "agent_4",
+          "agent_5",
+          "people_2",
+          "people_3",
+          "people_4",
+          "people_5"
+        ],
+        "conditional_rules": []
+      }
+    },
+    {
+      "agent_id": "people_2",
+      "name": "Shahzad",
+      "agent_kind": "people",
+      "prompt_file": "people/people_2_shahzad.md",
+      "communication_permissions": {
+        "allowed_recipients": [
+          "agent_2"
+        ],
+        "blocked_recipients": [
+          "agent_1",
+          "agent_3",
+          "agent_4",
+          "agent_5",
+          "people_1",
+          "people_3",
+          "people_4",
+          "people_5"
+        ],
+        "conditional_rules": []
+      }
+    },
+    {
+      "agent_id": "people_3",
+      "name": "Nishat",
+      "agent_kind": "people",
+      "prompt_file": "people/people_3_nishat.md",
+      "communication_permissions": {
+        "allowed_recipients": [
+          "agent_2"
+        ],
+        "blocked_recipients": [
+          "agent_1",
+          "agent_3",
+          "agent_4",
+          "agent_5",
+          "people_1",
+          "people_2",
+          "people_4",
+          "people_5"
+        ],
+        "conditional_rules": []
+      }
+    },
+    {
+      "agent_id": "people_4",
+      "name": "Rafiq",
+      "agent_kind": "people",
+      "prompt_file": "people/people_4_rafiq.md",
+      "communication_permissions": {
+        "allowed_recipients": [
+          "agent_2"
+        ],
+        "blocked_recipients": [
+          "agent_1",
+          "agent_3",
+          "agent_4",
+          "agent_5",
+          "people_1",
+          "people_2",
+          "people_3",
+          "people_5"
+        ],
+        "conditional_rules": []
+      }
+    },
+    {
+      "agent_id": "people_5",
+      "name": "Dilshad",
+      "agent_kind": "people",
+      "prompt_file": "people/people_5_dilshad.md",
+      "communication_permissions": {
+        "allowed_recipients": [
+          "agent_2"
+        ],
+        "blocked_recipients": [
+          "agent_1",
+          "agent_3",
+          "agent_4",
+          "agent_5",
+          "people_1",
+          "people_2",
+          "people_3",
+          "people_4"
+        ],
+        "conditional_rules": []
+      }
+    }
+  ]
+}

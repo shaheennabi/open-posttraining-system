@@ -1,0 +1,9 @@
+{
+  "model_name": "Qwen3-0.6B",
+  "checkpoint_path": "models/qwen/model.safetensors",
+  "tokenizer_path": "models/qwen/tokenizer.json",
+  "tokenizer_config_path": "models/qwen/tokenizer_config.json",
+  "architecture_config_path": "models/qwen/config.json",
+  "use_chat_template": true,
+  "enable_thinking": false
+}

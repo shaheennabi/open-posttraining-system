@@ -9,11 +9,27 @@ from .tokenizer import Qwen3Tokenizer
 BUCKET = 64  # the prompt is right-padded to a multiple of this so the prefill step recompiles rarely
 
 
-def generate_text(prompt: str, model, tokenizer: Qwen3Tokenizer, max_new_tokens: int = 128, use_chat_template: bool = True, enable_thinking: bool = False) -> str:
+def generate_text(
+    prompt: str,
+    model,
+    tokenizer: Qwen3Tokenizer,
+    max_new_tokens: int = 128,
+    use_chat_template: bool = True,
+    enable_thinking: bool = False,
+    stream_output: bool = True,
+    return_metadata: bool = False,
+) -> str | tuple[str, dict[str, int | str]]:
+    """Generate greedily, optionally returning token counts without console streaming."""
     if max_new_tokens < 0:
         raise ValueError("max_new_tokens must be non-negative")
     if max_new_tokens == 0:
-        return ""
+        if not return_metadata:
+            return ""
+        if use_chat_template:
+            input_ids = tokenizer.encode_chat(prompt, add_generation_prompt=True, enable_thinking=enable_thinking)
+        else:
+            input_ids = tokenizer.encode(prompt, chat_wrapped=False)
+        return "", {"input_tokens": len(input_ids), "output_tokens": 0, "finish_reason": "max_new_tokens"}
 
     # Qwen3-0.6B is a chat model: it must see <|im_start|>user ... <|im_end|><|im_start|>assistant
     if use_chat_template:
@@ -41,8 +57,10 @@ def generate_text(prompt: str, model, tokenizer: Qwen3Tokenizer, max_new_tokens:
     # ---- decode: feed ONE new token per step, K/V of the history comes from the cache ----
     generated_ids = []
     streamed_text = ""
+    stopped_by_token = False
     for step in range(max_new_tokens):
         if next_token_id in tokenizer.stop_token_ids:
+            stopped_by_token = True
             break
 
         generated_ids.append(next_token_id)
@@ -55,7 +73,8 @@ def generate_text(prompt: str, model, tokenizer: Qwen3Tokenizer, max_new_tokens:
         if stable_text.startswith(streamed_text):
             new_text = stable_text[len(streamed_text):]
             if new_text:
-                print(new_text, end="", flush=True)
+                if stream_output:
+                    print(new_text, end="", flush=True)
                 streamed_text = stable_text
 
         if step == max_new_tokens - 1:
@@ -70,8 +89,14 @@ def generate_text(prompt: str, model, tokenizer: Qwen3Tokenizer, max_new_tokens:
         next_token_id = int(jnp.argmax(logits[0, 0]))
 
     generated_text = tokenizer.decode(generated_ids, skip_special_tokens=True)
-    if generated_text.startswith(streamed_text):
+    if stream_output and generated_text.startswith(streamed_text):
         print(generated_text[len(streamed_text):], end="", flush=True)
+    if return_metadata:
+        return generated_text, {
+            "input_tokens": n,
+            "output_tokens": len(generated_ids),
+            "finish_reason": "stop_token" if stopped_by_token else "max_new_tokens",
+        }
     return generated_text
 
 
