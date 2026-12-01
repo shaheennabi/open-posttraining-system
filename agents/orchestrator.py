@@ -1,0 +1,388 @@
+"""Deterministic, sequential coordination of one multi-agent episode."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any
+
+from agents.message_board import MessageBoard, SendResult
+from agents.context_manager import AgentContextManager
+from agents.registry import AgentRegistry
+from agents.runtime import AgentRuntime
+from core.types import Action, AgentSession, AgentSpec, EpisodeID, Observation, SessionStatus
+from environments.base import Environment
+from tools.contracts import ToolErrorKind, ToolResult
+from tools.dispatcher import ToolDispatcher, ToolDispatchError
+from tools.registry import ToolRegistry
+
+
+class EpisodeStatus(str, Enum):
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+class FailurePhase(str, Enum):
+    INITIALIZATION = "initialization"
+    OBSERVATION = "observation"
+    RUNTIME = "runtime"
+    ACTION_VALIDATION = "action_validation"
+    MESSAGE_CONSUMPTION = "message_consumption"
+    MESSAGE_DISPATCH = "message_dispatch"
+    TOOL_DISPATCH = "tool_dispatch"
+    CONTEXT = "context"
+    CLEANUP = "cleanup"
+
+
+@dataclass(frozen=True)
+class FailureInfo:
+    phase: FailurePhase
+    message: str
+    step_index: int | None = None
+    agent_id: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "phase": self.phase.value,
+            "message": self.message,
+            "step_index": self.step_index,
+            "agent_id": self.agent_id,
+        }
+
+
+@dataclass(frozen=True)
+class TurnResult:
+    episode_id: EpisodeID
+    step_index: int
+    agent_id: str
+    agent_turn_count: int
+    observation_id: str | None
+    action: Action | None
+    dispatch_result: SendResult | ToolResult | None
+    tool_result: ToolResult | None
+    outcome: str
+    failure: FailureInfo | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        dispatch = self.dispatch_result
+        if isinstance(dispatch, SendResult):
+            dispatch_data = {
+                "accepted": dispatch.accepted,
+                "message": dispatch.message.to_dict() if dispatch.message else None,
+                "sequence": dispatch.sequence,
+                "reason": dispatch.reason,
+                "duplicate": dispatch.duplicate,
+            }
+        elif isinstance(dispatch, ToolResult):
+            dispatch_data = dispatch.to_dict()
+        else:
+            dispatch_data = None
+        return {
+            "episode_id": self.episode_id,
+            "step_index": self.step_index,
+            "agent_id": self.agent_id,
+            "agent_turn_count": self.agent_turn_count,
+            "observation_id": self.observation_id,
+            "action": self.action.to_dict() if self.action else None,
+            "dispatch_result": dispatch_data,
+            "tool_result": self.tool_result.to_dict() if self.tool_result else None,
+            "outcome": self.outcome,
+            "failure": self.failure.to_dict() if self.failure else None,
+        }
+
+
+@dataclass(frozen=True)
+class EpisodeResult:
+    episode_id: EpisodeID
+    status: EpisodeStatus
+    turns: tuple[TurnResult, ...]
+    agent_session_states: Mapping[str, dict[str, Any]]
+    pending_tool_results: Mapping[str, tuple[ToolResult, ...]]
+    failure: FailureInfo | None
+    cleanup_attempted: bool
+    cleanup_succeeded: bool | None
+    cleanup_error: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "episode_id": self.episode_id,
+            "status": self.status.value,
+            "turns": [turn.to_dict() for turn in self.turns],
+            "agent_session_states": {agent_id: dict(state) for agent_id, state in self.agent_session_states.items()},
+            "pending_tool_results": {
+                agent_id: [result.to_dict() for result in results]
+                for agent_id, results in self.pending_tool_results.items()
+            },
+            "failure": self.failure.to_dict() if self.failure else None,
+            "cleanup_attempted": self.cleanup_attempted,
+            "cleanup_succeeded": self.cleanup_succeeded,
+            "cleanup_error": self.cleanup_error,
+        }
+
+
+ConditionProvider = Callable[[AgentSpec, str, EpisodeID, int], Mapping[str, bool] | None]
+
+
+class EpisodeOrchestrator:
+    """Run a caller-scheduled episode through the existing stage components.
+
+    ``condition_provider`` supplies trusted, current scenario facts for conditional
+    message permissions. Without it, conditional sends fail closed at MessageBoard.
+    """
+
+    def __init__(
+        self,
+        agent_registry: AgentRegistry,
+        message_board: MessageBoard,
+        runtime: AgentRuntime,
+        environment: Environment,
+        *,
+        max_schedule_length: int = 100,
+        condition_provider: ConditionProvider | None = None,
+        context_manager: AgentContextManager | None = None,
+    ) -> None:
+        if not isinstance(agent_registry, AgentRegistry):
+            raise TypeError("agent_registry must be an AgentRegistry")
+        if not isinstance(message_board, MessageBoard):
+            raise TypeError("message_board must be a MessageBoard")
+        if not callable(getattr(runtime, "run_turn", None)):
+            raise TypeError("runtime must implement run_turn")
+        if not callable(getattr(environment, "initialize_episode", None)):
+            raise TypeError("environment must implement the Environment lifecycle")
+        if isinstance(max_schedule_length, bool) or not isinstance(max_schedule_length, int) or max_schedule_length < 1:
+            raise ValueError("max_schedule_length must be a positive integer")
+        if condition_provider is not None and not callable(condition_provider):
+            raise TypeError("condition_provider must be callable")
+        if context_manager is not None and not isinstance(context_manager, AgentContextManager):
+            raise TypeError("context_manager must be an AgentContextManager")
+        self.agent_registry = agent_registry
+        self.message_board = message_board
+        self.runtime = runtime
+        self.environment = environment
+        self.max_schedule_length = max_schedule_length
+        self.condition_provider = condition_provider
+        self.context_manager = context_manager or AgentContextManager()
+        self._used_episode_ids: set[EpisodeID] = set()
+
+    def run_episode(self, episode_id: EpisodeID, schedule: Sequence[str]) -> EpisodeResult:
+        """Run one finite schedule in order, stopping on the first fatal failure."""
+        self._validate_episode_id(episode_id)
+        checked_schedule = self._validate_schedule(schedule)
+        if episode_id in self._used_episode_ids:
+            raise ValueError(f"episode_id has already been used: {episode_id}")
+        self._used_episode_ids.add(episode_id)
+
+        sessions: dict[str, AgentSession] = {}
+        turns: list[TurnResult] = []
+        pending_results: dict[str, list[ToolResult]] = {}
+        failure: FailureInfo | None = None
+        cleanup_attempted = False
+        cleanup_succeeded: bool | None = None
+        cleanup_error: str | None = None
+        initialized = False
+        tool_registry: ToolRegistry | None = None
+        dispatcher: ToolDispatcher | None = None
+
+        try:
+            self.environment.initialize_episode(episode_id)
+            initialized = True
+            tool_registry = self.environment.tool_registry_for_episode(episode_id)
+            if not isinstance(tool_registry, ToolRegistry):
+                raise TypeError("environment must return a ToolRegistry for the episode")
+            if tool_registry.episode_id != episode_id:
+                raise ValueError("environment ToolRegistry belongs to a different episode")
+            dispatcher = ToolDispatcher(tool_registry)
+            sessions = {
+                agent.agent_id: AgentSession(agent.agent_id, episode_id)
+                for agent in self.agent_registry.list_agents()
+            }
+            for session in sessions.values():
+                self.context_manager.initialize(session)
+            pending_results = {agent_id: [] for agent_id in sessions}
+        except Exception as exc:
+            failure = self._failure(FailurePhase.INITIALIZATION, exc)
+
+        if failure is None:
+            for step_index, agent_id in enumerate(checked_schedule, start=1):
+                agent = self.agent_registry.get(agent_id)
+                session = sessions[agent_id]
+                unread = ()
+                observation = None
+                action = None
+                dispatch_result: SendResult | ToolResult | None = None
+                tool_result: ToolResult | None = None
+                context_recorded = False
+                phase = FailurePhase.OBSERVATION
+                try:
+                    unread_records = self.message_board.get_unread(session)
+                    unread = tuple(item.message for item in unread_records)
+                    phase = FailurePhase.CONTEXT
+                    conversation = self.message_board.get_conversation_history(session)
+                    self.context_manager.update_conversation(session, conversation)
+                    results_for_turn = tuple(pending_results[agent_id])
+                    phase = FailurePhase.OBSERVATION
+                    observation = self.environment.build_observation(
+                        agent=agent,
+                        session=session,
+                        step_index=step_index,
+                        unread_messages=unread,
+                        visible_environment_state=None,
+                        tool_results=results_for_turn,
+                    )
+                    if not isinstance(observation, Observation):
+                        raise TypeError("environment must return an Observation")
+                    if (observation.agent_id != agent.agent_id or observation.episode_id != episode_id
+                            or observation.step_index != step_index):
+                        raise ValueError("environment Observation identity or step does not match this turn")
+                    if observation.messages != unread:
+                        raise ValueError("environment Observation must preserve supplied unread messages in order")
+                    actual_tool_results = observation.to_dict()["visible_state"].get("tool_results", ())
+                    if results_for_turn:
+                        if not isinstance(actual_tool_results, (list, tuple)):
+                            raise ValueError("environment Observation omitted pending ToolResults")
+                        if actual_tool_results != [result.to_dict() for result in results_for_turn]:
+                            raise ValueError("environment Observation did not preserve pending ToolResults")
+                    phase = FailurePhase.CONTEXT
+                    context = self.context_manager.get_context(session, observation)
+                    phase = FailurePhase.RUNTIME
+                    action = self.runtime.run_turn(
+                        agent, session, observation, tool_registry=tool_registry, context=context
+                    )
+                    phase = FailurePhase.ACTION_VALIDATION
+                    if not isinstance(action, Action):
+                        raise TypeError("AgentRuntime must return an Action")
+                    action.validate_against(observation)
+                    if action.action_type not in ("send_message", "tool_call"):
+                        raise ValueError(f"unsupported action type: {action.action_type}")
+
+                    phase = FailurePhase.MESSAGE_CONSUMPTION
+                    included_ids = {message.message_id for message in observation.messages}
+                    included_sequences = [record.sequence for record in unread_records
+                                          if record.message.message_id in included_ids]
+                    if included_sequences:
+                        self.message_board.mark_consumed(session, max(included_sequences))
+                    pending_results[agent_id].clear()
+
+                    if action.action_type == "send_message":
+                        phase = FailurePhase.MESSAGE_DISPATCH
+                        payload = action.payload
+                        conditions = self.condition_provider(
+                            agent, payload["recipient_id"], episode_id, step_index
+                        ) if self.condition_provider else None
+                        dispatch_result = self.message_board.send(
+                            agent.agent_id,
+                            payload["recipient_id"],
+                            episode_id,
+                            payload["content"],
+                            step_index,
+                            conditions=conditions,
+                        )
+                        outcome = "dispatched" if dispatch_result.accepted else "rejected"
+                    else:
+                        phase = FailurePhase.TOOL_DISPATCH
+                        assert dispatcher is not None
+                        try:
+                            tool_result = dispatcher.dispatch(agent, action)
+                        except ToolDispatchError as exc:
+                            payload = action.payload
+                            tool_result = ToolResult.failed(
+                                payload["tool_name"],
+                                ToolErrorKind.EXPECTED,
+                                "tool_dispatch_rejected",
+                                str(exc),
+                            )
+                        dispatch_result = tool_result
+                        pending_results[agent_id].append(tool_result)
+                        outcome = "dispatched" if tool_result.success else "failed"
+
+                    phase = FailurePhase.CONTEXT
+                    context_recorded = True
+                    self.context_manager.record_turn(
+                        session, observation, action, dispatch_result, outcome=outcome,
+                    )
+
+                    turns.append(TurnResult(
+                        episode_id, step_index, agent_id, session.turn_count,
+                        observation.observation_id, action, dispatch_result, tool_result, outcome,
+                    ))
+                    continue
+                except Exception as exc:
+                    failure = self._failure(phase, exc, step_index, agent_id)
+                    if action is not None and observation is not None and not context_recorded:
+                        context_recorded = True
+                        try:
+                            self.context_manager.record_turn(
+                                session, observation, action, dispatch_result,
+                                outcome="failed", failure=f"{type(exc).__name__}: {exc}",
+                            )
+                        except Exception as context_exc:
+                            failure = self._failure(
+                                FailurePhase.CONTEXT, context_exc, step_index, agent_id
+                            )
+                    if session.session_status not in (SessionStatus.FAILED, SessionStatus.COMPLETED):
+                        session.session_status = SessionStatus.FAILED
+                    turns.append(TurnResult(
+                        episode_id, step_index, agent_id, session.turn_count,
+                        observation.observation_id if observation else None,
+                        action, dispatch_result, tool_result, "failed", failure,
+                    ))
+                    break
+
+            if failure is None:
+                for session in sessions.values():
+                    if session.session_status in (SessionStatus.READY, SessionStatus.ACTIVE):
+                        session.session_status = SessionStatus.COMPLETED
+
+        if initialized:
+            cleanup_attempted = True
+            try:
+                self.environment.close_episode(episode_id)
+                cleanup_succeeded = True
+            except Exception as exc:
+                cleanup_succeeded = False
+                cleanup_error = f"{type(exc).__name__}: {exc}"
+                if failure is None:
+                    failure = self._failure(FailurePhase.CLEANUP, exc)
+
+        self.context_manager.clear_episode(episode_id)
+
+        return EpisodeResult(
+            episode_id=episode_id,
+            status=EpisodeStatus.FAILED if failure else EpisodeStatus.COMPLETED,
+            turns=tuple(turns),
+            agent_session_states={agent_id: session.to_dict() for agent_id, session in sessions.items()},
+            pending_tool_results={agent_id: tuple(results) for agent_id, results in pending_results.items()},
+            failure=failure,
+            cleanup_attempted=cleanup_attempted,
+            cleanup_succeeded=cleanup_succeeded,
+            cleanup_error=cleanup_error,
+        )
+
+    def _validate_schedule(self, schedule: Sequence[str]) -> tuple[str, ...]:
+        if isinstance(schedule, (str, bytes)) or not isinstance(schedule, Sequence):
+            raise TypeError("schedule must be a finite sequence of agent IDs")
+        if not schedule:
+            raise ValueError("schedule must contain at least one agent ID")
+        if len(schedule) > self.max_schedule_length:
+            raise ValueError(f"schedule exceeds maximum length of {self.max_schedule_length}")
+        result = tuple(schedule)
+        for agent_id in result:
+            if not isinstance(agent_id, str) or not agent_id.strip() or agent_id != agent_id.strip():
+                raise ValueError("schedule entries must be non-empty agent IDs without surrounding whitespace")
+            self.agent_registry.get(agent_id)
+        return result
+
+    @staticmethod
+    def _validate_episode_id(episode_id: str) -> None:
+        if not isinstance(episode_id, str) or not episode_id.strip() or episode_id != episode_id.strip():
+            raise ValueError("episode_id must be a non-empty identifier without surrounding whitespace")
+
+    @staticmethod
+    def _failure(
+        phase: FailurePhase,
+        exc: Exception,
+        step_index: int | None = None,
+        agent_id: str | None = None,
+    ) -> FailureInfo:
+        return FailureInfo(phase, f"{type(exc).__name__}: {exc}", step_index, agent_id)

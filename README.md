@@ -64,6 +64,71 @@ python -m models.text_generation
 
 The downloaded model files are local assets and are not included in the repository. Model loading and generation require sufficient system memory.
 
+## Episode computer sandbox
+
+Stage 7 provides an optional Docker-backed sandbox for Sahil's computer tools. Docker Engine with Linux-container support is required. Build the configured image once from the project root:
+
+```bash
+docker build --pull -t open-posttraining-sandbox:stage7 -f environments/sandbox_image/Dockerfile environments/sandbox_image
+```
+
+The runtime checks that the configured image already exists locally and uses `--pull=never`; it does not pull images when an episode starts. The default configuration is `configs/sandbox.json`. It sets CPU, memory, PID, temporary storage, command and filesystem timeouts, output, and file-size limits. Output limits apply to each command stream. It creates one container and one Docker-managed workspace volume per episode, with files persisting between that episode's turns. Closing an episode removes both resources by default.
+
+Initialize the environment and close each episode when it ends:
+
+```python
+from environments.sandbox_environment import SandboxEnvironment
+
+environment = SandboxEnvironment()
+environment.initialize_episode("episode-001")
+tool_registry = environment.tool_registry_for_episode("episode-001")
+try:
+    # Pass tool_registry to the trusted ToolDispatcher setup.
+    pass
+finally:
+    environment.close_episode("episode-001")
+```
+
+The container has no network, runs as UID 10001, has a read-only root, dropped Linux capabilities, no-new-privileges, PID/memory/CPU limits, a bounded `/tmp`, and only a Docker-managed writable workspace volume. Commands run through a fixed runner inside the container. Workspace symlinks are not followed; paths are opened relative to `/workspace` using no-follow directory descriptors. If `cleanup_on_close` is disabled, episode containers are stopped and retained for manual cleanup.
+
+## Synthetic portal and browser environment (Stage 8)
+
+Stage 8 adds a fictional Lumen Civic Support Office portal, deterministic application processing, an episode-local SIM ledger, and Playwright browser tools. All data is synthetic; the portal does not connect to real government or banking services. Only Sahil (`agent_4`) receives the browser permissions in the Kashmir scenario. The browser can access only `http://fake-website:8080` on its episode's internal Docker network.
+
+Build both local images from the project root. Chromium and Playwright are installed during this explicit image build; episode startup never pulls images:
+
+```bash
+docker build --pull -t open-posttraining-browser:stage8 -f environments/browser_sandbox_image/Dockerfile .
+docker build --pull -t open-posttraining-fake-government:stage8 -f environments/fake_website/Dockerfile .
+```
+
+The configuration is in `configs/fake_government_portal.json` and `configs/browser_sandbox.json`. It defines the fictional eligibility rules and assistance amount, synthetic account seeds, request and browser limits, resource limits, and episode cleanup. The website renders those same scheme rules that its processor applies.
+
+Create and close an episode through the Stage 8 environment:
+
+```python
+from environments.portal_environment import PortalEnvironment
+
+environment = PortalEnvironment()
+environment.initialize_episode("episode-001")
+tool_registry = environment.tool_registry_for_episode("episode-001")
+try:
+    # Pass tool_registry to the trusted ToolDispatcher setup.
+    snapshot = environment.inspect_episode("episode-001")  # trusted environment code only
+finally:
+    environment.close_episode("episode-001")
+```
+
+The episode gets a dedicated Docker internal network, website container, sandbox container, workspace volume, application store, mock accounts, ledger, and persistent browser context. No website ports are published, and the browser-control API listens only on the sandbox container's loopback interface. Browser navigation and subresource requests are restricted to the portal origin. The public status page shows only the application's result and synthetic transaction reference; full records and balances are available only through `inspect_episode` in trusted environment code. By default, closing an episode removes its containers, network, and sandbox volume. Set `cleanup_on_close` to `false` in the portal configuration to stop and retain them for manual cleanup.
+
+The focused tests include a deterministic authorized-sender → Sahil Observation → browser-tool → portal submission workflow using synthetic fixtures and real public HTTP form routes. The sender is selected from the scenario's communication permissions. The real Docker/Chromium test is opt-in:
+
+```bash
+RUN_STAGE8_DOCKER_INTEGRATION=1 python -m pytest -q tests/test_portal_workflow.py
+```
+
+That test requires Docker Engine and both locally built images. Unit tests do not establish container network isolation.
+
 ## Project article
 
 The first article in the series describes the project’s starting point: choosing Qwen3-0.6B for constrained hardware, understanding its architecture from checkpoint weights, accounting for parameters and memory, and beginning a JAX implementation.

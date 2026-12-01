@@ -194,6 +194,7 @@ class AgentSpec:
     agent_kind: AgentKind
     system_prompt: str
     communication_permissions: CommunicationPermissions = field(default_factory=CommunicationPermissions)
+    tool_permissions: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _identifier(self.agent_id, "agent_id")
@@ -204,6 +205,12 @@ class AgentSpec:
             raise ValueError("system_prompt must be a non-empty string")
         if not isinstance(self.communication_permissions, CommunicationPermissions):
             raise ValueError("communication_permissions must be a CommunicationPermissions value")
+        if not isinstance(self.tool_permissions, (list, tuple)):
+            raise ValueError("tool_permissions must be a list or tuple of tool names")
+        tool_permissions = tuple(_identifier(name, "tool_permissions item") for name in self.tool_permissions)
+        if len(set(tool_permissions)) != len(tool_permissions):
+            raise ValueError("tool_permissions must not contain duplicates")
+        object.__setattr__(self, "tool_permissions", tool_permissions)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -212,6 +219,7 @@ class AgentSpec:
             "agent_kind": self.agent_kind.value,
             "system_prompt": self.system_prompt,
             "communication_permissions": self.communication_permissions.to_dict(),
+            "tool_permissions": list(self.tool_permissions),
         }
 
     @classmethod

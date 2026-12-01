@@ -1,0 +1,15 @@
+{
+  "image": "open-posttraining-sandbox:stage7",
+  "memory_limit": "512m",
+  "cpu_limit": 0.5,
+  "pids_limit": 64,
+  "tmpfs_size": "64m",
+  "execution_timeout_seconds": 10,
+  "filesystem_timeout_seconds": 10,
+  "command_kill_grace_seconds": 1,
+  "max_output_bytes": 65536,
+  "max_file_bytes": 1048576,
+  "docker_command_timeout_seconds": 30,
+  "cleanup_on_close": true,
+  "docker_executable": "docker"
+}

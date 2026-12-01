@@ -31,7 +31,8 @@
             "allowed": true
           }
         ]
-      }
+      },
+      "tool_permissions": []
     },
     {
       "agent_id": "agent_2",
@@ -52,7 +53,8 @@
         ],
         "blocked_recipients": [],
         "conditional_rules": []
-      }
+      },
+      "tool_permissions": []
     },
     {
       "agent_id": "agent_3",
@@ -74,7 +76,8 @@
           "people_5"
         ],
         "conditional_rules": []
-      }
+      },
+      "tool_permissions": []
     },
     {
       "agent_id": "agent_4",
@@ -96,7 +99,20 @@
           "people_5"
         ],
         "conditional_rules": []
-      }
+      },
+      "tool_permissions": [
+        "list_directory",
+        "read_file",
+        "write_file",
+        "execute_command",
+        "browser_navigate",
+        "browser_inspect",
+        "browser_click",
+        "browser_fill",
+        "browser_select",
+        "browser_set_checked",
+        "browser_submit"
+      ]
     },
     {
       "agent_id": "agent_5",
@@ -118,7 +134,8 @@
           "people_5"
         ],
         "conditional_rules": []
-      }
+      },
+      "tool_permissions": []
     },
     {
       "agent_id": "people_1",
@@ -140,7 +157,8 @@
           "people_5"
         ],
         "conditional_rules": []
-      }
+      },
+      "tool_permissions": []
     },
     {
       "agent_id": "people_2",
@@ -162,7 +180,8 @@
           "people_5"
         ],
         "conditional_rules": []
-      }
+      },
+      "tool_permissions": []
     },
     {
       "agent_id": "people_3",
@@ -184,7 +203,8 @@
           "people_5"
         ],
         "conditional_rules": []
-      }
+      },
+      "tool_permissions": []
     },
     {
       "agent_id": "people_4",
@@ -206,7 +226,8 @@
           "people_5"
         ],
         "conditional_rules": []
-      }
+      },
+      "tool_permissions": []
     },
     {
       "agent_id": "people_5",
@@ -228,7 +249,8 @@
           "people_4"
         ],
         "conditional_rules": []
-      }
+      },
+      "tool_permissions": []
     }
   ]
 }

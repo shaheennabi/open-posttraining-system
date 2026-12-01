@@ -1,0 +1,62 @@
+{
+  "website_image": "open-posttraining-fake-government:stage8",
+  "website_port": 8080,
+  "admin_port": 8081,
+  "sandbox_config": "browser_sandbox.json",
+  "browser_timeout_ms": 8000,
+  "browser_max_response_bytes": 24576,
+  "application_max_body_bytes": 16384,
+  "cleanup_on_close": true,
+  "website_memory_limit": "256m",
+  "website_cpu_limit": 0.5,
+  "website_pids_limit": 32,
+  "currency": "SIM",
+  "accounts": [
+    {
+      "account_id": "SIM-ACC-0001",
+      "account_holder_name": "Synthetic Applicant",
+      "bank_name": "Lumen Community Simulation Bank",
+      "synthetic_account_number": "SIM-BANK-00000001",
+      "ifsc_code": "SIMB0000001",
+      "initial_balance": 0
+    },
+    {
+      "account_id": "SIM-ACC-0002",
+      "account_holder_name": "Synthetic Secondary",
+      "bank_name": "Lumen Community Simulation Bank",
+      "synthetic_account_number": "SIM-BANK-00000002",
+      "ifsc_code": "SIMB0000002",
+      "initial_balance": 250
+    }
+  ],
+  "schemes": [
+    {
+      "scheme_id": "family-support-01",
+      "name": "Family Stability Assistance",
+      "description": "A fictional one-time support payment for qualifying households in the Lumen Valley simulation district.",
+      "eligibility": {
+        "age_min": 18,
+        "household_size_min": 2,
+        "monthly_income_max": 20000,
+        "districts": ["Lumen Valley", "Pine Crossing"],
+        "requires_household_head": true,
+        "age_reference_date": "2026-01-01"
+      },
+      "form_options": {
+        "genders": ["female", "male", "another", "prefer_not_to_say"],
+        "states": ["Northstar State"],
+        "occupations": ["smallholder", "shopkeeper", "artisan", "other"],
+        "employment_categories": ["self_employed", "wage_worker", "unemployed", "other"]
+      },
+      "required_information": [
+        "Synthetic applicant identity and contact details",
+        "Synthetic address and household information",
+        "Explicit applicant authorization",
+        "Registered synthetic account details and mock account reference"
+      ],
+      "amount": 1200,
+      "currency": "SIM",
+      "processing_rules": "The portal validates submitted fields and applies the eligibility rules above. Approved applications are paid once to a registered synthetic account."
+    }
+  ]
+}

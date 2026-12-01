@@ -70,6 +70,7 @@ class AgentRegistry:
                     agent_kind=AgentKind(entry["agent_kind"]),
                     system_prompt=prompts.load(entry["prompt_file"]),
                     communication_permissions=permissions,
+                    tool_permissions=entry.get("tool_permissions", ()),
                 )
             except (KeyError, TypeError, ValueError) as exc:
                 raise ValueError(f"invalid scenario agent at index {index}: {exc}") from exc
