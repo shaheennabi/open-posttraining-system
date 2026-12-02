@@ -5,6 +5,7 @@ import jax.numpy as jnp
 from safetensors.flax import load_file
 
 from .kv_cache import KVCache
+from .device import place_parameter_tree, resolve_device
 from .qwen3 import qwen3_model
 
 _qwen3_forward = jax.jit(qwen3_model, static_argnames=("rope_theta",))
@@ -26,7 +27,9 @@ LAYER_WEIGHT_NAMES = {
 }
 
 
-def load_model(model_path, rope_theta=1_000_000):
+def load_model(model_path, rope_theta=1_000_000, *, device=None):
+    if device is None:
+        device = resolve_device("auto").device
     weights = load_file(str(model_path))
     layer_params = {
         param_name: jnp.stack(
@@ -44,6 +47,7 @@ def load_model(model_path, rope_theta=1_000_000):
         "layers": layer_params,
         "final_norm": weights["model.norm.weight"],
     }
+    params = place_parameter_tree(params, device)
     del weights
 
     def model(input_ids, key_cache, value_cache, cache_position):
@@ -61,10 +65,11 @@ def load_model(model_path, rope_theta=1_000_000):
 
 if __name__ == "__main__":
     model_path = Path(__file__).resolve().parent / "qwen" / "model.safetensors"
-    model = load_model(model_path)
+    selection = resolve_device("auto")
+    model = load_model(model_path, device=selection.device)
 
-    cache = KVCache()
-    input_ids = jnp.arange(4).reshape(1, 4)
+    cache = KVCache(device=selection.device)
+    input_ids = jnp.arange(4, device=selection.device).reshape(1, 4)
     cache.ensure_capacity(4)
     logits, key_cache, value_cache = model(
         input_ids, cache.key_cache, cache.value_cache, cache.cache_size

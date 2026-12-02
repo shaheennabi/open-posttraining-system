@@ -8,7 +8,7 @@ safetensors==0.7.0
 sympy
 matplotlib
 scikit-learn
-jax[cpu]
+jax
 flax
 optax
 orbax-checkpoint

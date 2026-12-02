@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
-from functools import lru_cache
+from threading import RLock
 from pathlib import Path
 from typing import Any
 
 from models.adapters import GenerationConfig, ModelBackend, ModelRequest, ModelResponse
+from models.device import DeviceSelection, resolve_device
 from models.policy import load_model
 from models.text_generation import generate_text
 from models.tokenizer import Qwen3Tokenizer
@@ -27,6 +28,7 @@ class Qwen3Backend:
         model: Any,
         tokenizer: Qwen3Tokenizer,
         *,
+        selection: DeviceSelection | None = None,
         use_chat_template: bool = True,
         enable_thinking: bool = False,
     ) -> None:
@@ -38,12 +40,19 @@ class Qwen3Backend:
             raise ValueError("chat template and thinking settings must be booleans")
         self._model = model
         self._tokenizer = tokenizer
+        self._selection = selection or resolve_device("auto")
         self._use_chat_template = use_chat_template
         self._enable_thinking = enable_thinking
 
     @classmethod
-    def from_config(cls, config_path: str | Path = DEFAULT_BACKEND_CONFIG) -> Qwen3Backend:
+    def from_config(
+        cls,
+        config_path: str | Path = DEFAULT_BACKEND_CONFIG,
+        *,
+        device_backend: str = "auto",
+    ) -> Qwen3Backend:
         """Load the local Qwen3 checkpoint and tokenizer once for this backend instance."""
+        selection = resolve_device(device_backend)
         path = Path(config_path).resolve()
         try:
             with path.open("r", encoding="utf-8") as file:
@@ -81,7 +90,7 @@ class Qwen3Backend:
         ):
             raise ValueError("the local Qwen3 backend supports the configured Qwen3 0.6B architecture only")
 
-        model = load_model(model_path, rope_theta=architecture["rope_theta"])
+        model = load_model(model_path, rope_theta=architecture["rope_theta"], device=selection.device)
         tokenizer = Qwen3Tokenizer(
             tokenizer_path,
             tokenizer_config_path=tokenizer_config_path,
@@ -89,6 +98,7 @@ class Qwen3Backend:
         return cls(
             model,
             tokenizer,
+            selection=selection,
             use_chat_template=config.get("use_chat_template", True),
             enable_thinking=config.get("enable_thinking", False),
         )
@@ -105,6 +115,7 @@ class Qwen3Backend:
             enable_thinking=self._enable_thinking,
             stream_output=False,
             return_metadata=True,
+            device=self._selection.device,
         )
         return ModelResponse(
             generated_text=generated_text,
@@ -127,7 +138,24 @@ class Qwen3Backend:
         return (candidate if candidate.is_absolute() else project_root / candidate).resolve()
 
 
-@lru_cache(maxsize=1)
-def load_shared_backend() -> ModelBackend:
-    """Return the single lazily loaded backend shared by evaluation agents."""
-    return Qwen3Backend.from_config(DEFAULT_BACKEND_CONFIG)
+_shared_backend: Qwen3Backend | None = None
+_shared_lock = RLock()
+
+
+def load_shared_backend(device_backend: str = "auto") -> ModelBackend:
+    """Load one shared Qwen backend, rejecting attempts to switch its device."""
+    global _shared_backend
+    with _shared_lock:
+        if _shared_backend is not None:
+            if device_backend != "auto":
+                requested = resolve_device(device_backend)
+                if requested.device != _shared_backend._selection.device:
+                    raise ValueError(
+                        "the shared Qwen3 backend is already loaded on "
+                        f"{_shared_backend._selection.platform}; restart the process to select another device"
+                    )
+            return _shared_backend
+        _shared_backend = Qwen3Backend.from_config(
+            DEFAULT_BACKEND_CONFIG, device_backend=device_backend
+        )
+        return _shared_backend

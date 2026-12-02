@@ -18,6 +18,7 @@ def generate_text(
     enable_thinking: bool = False,
     stream_output: bool = True,
     return_metadata: bool = False,
+    device=None,
 ) -> str | tuple[str, dict[str, int | str]]:
     """Generate greedily, optionally returning token counts without console streaming."""
     if max_new_tokens < 0:
@@ -38,7 +39,7 @@ def generate_text(
         input_ids = tokenizer.encode(prompt, chat_wrapped=False)
 
     n = len(input_ids)
-    kv_cache = KVCache()
+    kv_cache = KVCache(device=device)
 
     # ---- prefill: the whole prompt goes through the model once and fills the cache ----
     # Right-padding is safe: attention is causal, so real tokens never see the pads. The pads also write
@@ -49,7 +50,8 @@ def generate_text(
 
     kv_cache.ensure_capacity(padded_len)
     logits, key_cache, value_cache = model(
-        jnp.asarray([padded], dtype=jnp.int32), kv_cache.key_cache, kv_cache.value_cache, kv_cache.cache_size
+        jnp.asarray([padded], dtype=jnp.int32, device=device),
+        kv_cache.key_cache, kv_cache.value_cache, kv_cache.cache_size
     )  # logits: [1, padded_len, vocab]
     kv_cache.set_cache(key_cache, value_cache, n)  # only the n real tokens count
     next_token_id = int(jnp.argmax(logits[0, n - 1]))  # logits of the LAST REAL token
@@ -82,7 +84,8 @@ def generate_text(
 
         kv_cache.ensure_capacity(1)
         logits, key_cache, value_cache = model(
-            jnp.asarray([[next_token_id]], dtype=jnp.int32), kv_cache.key_cache, kv_cache.value_cache, kv_cache.cache_size
+            jnp.asarray([[next_token_id]], dtype=jnp.int32, device=device),
+            kv_cache.key_cache, kv_cache.value_cache, kv_cache.cache_size
         )  # logits: [1, 1, vocab], the new token is written at position cache_size
         kv_cache.set_cache(key_cache, value_cache, 1)
 

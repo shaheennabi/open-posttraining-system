@@ -3,6 +3,7 @@ name = "open_posttraining_system"
 version = "0.1.0"
 description = "Post-training system for reasoning models"
 authors = [{name = "Shaheen Nabi"}]
+requires-python = ">=3.12"
 dependencies = [
     "transformers==4.57.6",
     "huggingface_hub==0.36.2",
@@ -14,16 +15,22 @@ dependencies = [
     "sympy",
     "matplotlib",
     "scikit-learn",
-    "jax[cpu]",
+    "jax",
     "flax",
     "optax",
     "orbax-checkpoint",
     "chex",
 ]
+
+[project.optional-dependencies]
+cpu = ["jax[cpu]"]
+gpu = ["jax[cuda13]"]
+gpu-cuda12 = ["jax[cuda12]"]
+tpu = ["jax[tpu]"]
 [build-system]
 requires = ["setuptools>=61.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["logger*", "test*", "models*", "core*", "agents*", "tools*", "environments*"]
+include = ["logger*", "test*", "models*", "core*", "agents*", "tools*", "environments*", "evaluation*"]

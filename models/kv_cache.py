@@ -4,12 +4,14 @@ import jax.numpy as jnp
 
 
 class KVCache:
-    def __init__(self, n_layers=28, batch_size=1, num_kv_heads=8, head_dim=128, initial_capacity=128, dtype=jnp.bfloat16):
+    def __init__(self, n_layers=28, batch_size=1, num_kv_heads=8, head_dim=128,
+                 initial_capacity=128, dtype=jnp.bfloat16, device=None):
         self.n_layers = n_layers
         self.batch_size = batch_size
         self.num_kv_heads = num_kv_heads
         self.head_dim = head_dim
         self.dtype = dtype
+        self.device = device
 
         self.capacity = initial_capacity
         self.cache_size = 0
@@ -22,8 +24,8 @@ class KVCache:
 
         cache_shape = (self.n_layers, self.batch_size, capacity, self.num_kv_heads, self.head_dim) #[28, 1, 128, 8, 128]
 
-        key_cache = jnp.zeros(cache_shape, dtype=self.dtype)
-        value_cache = jnp.zeros(cache_shape, dtype=self.dtype)
+        key_cache = jnp.zeros(cache_shape, dtype=self.dtype, device=self.device)
+        value_cache = jnp.zeros(cache_shape, dtype=self.dtype, device=self.device)
 
         return key_cache, value_cache
 

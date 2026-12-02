@@ -149,7 +149,8 @@ def test_runtime_uses_cached_qwen_loader_by_default(monkeypatch):
     shared_backend = FakeBackend(valid_response())
     loader_calls = []
 
-    def fake_loader():
+    def fake_loader(device_backend="auto"):
+        assert device_backend == "auto"
         loader_calls.append(True)
         return shared_backend
 

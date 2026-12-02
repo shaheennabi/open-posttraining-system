@@ -1,5 +1,9 @@
 # Open Post-Training System
 
+## Technical documentation
+
+The [interactive technical guide](docs/index.html) explains the agent contracts, message board, Qwen3 backend integration, persistent context, tool authorization, sandbox, synthetic portal, and episode orchestration. Supporting references are in [`docs/`](docs/README.md), including the [API reference](docs/api-reference.md), [architecture decisions](docs/architecture-decisions.md), [folder inventory](docs/folder-inventory.md), and [Substack Part 2 draft](docs/substack-part-2.md).
+
 An open research codebase exploring how to build post-training infrastructure for long-horizon, multi-agent tasks. The project is being developed from the model layer upward, beginning with a hands-on JAX implementation of Qwen3-0.6B.
 
 ## Current status
@@ -23,24 +27,30 @@ The Qwen3 model-loading and inference path is the most developed part of the rep
 
 Directories and files for these planned components are scaffolding, not claims that those components are already implemented.
 
-## Repository layout
+## Repository layout and folder guides
 
-| Area | Purpose |
+Each maintained folder has a README explaining its actual contents, place in the system, and callable/configuration interfaces. Start with the [folder inventory](docs/folder-inventory.md), then open that folder's guide for exact inputs and expected results.
+
+| Area | What is implemented here |
 | --- | --- |
-| `core/` | Shared configuration, protocols, trajectories, and types |
-| `environments/` | Environment interfaces, sandbox, and planned task environments |
-| `agents/` | Agent execution, context, tools, and action parsing |
-| `tasks/` | Training and held-out task data |
-| `rollouts/` | Sampling, workers, scheduling, and collection |
-| `models/` | Qwen3 implementation, tokenizer, KV cache, policy loading, and adapters |
-| `algorithms/` | Losses and planned post-training algorithms |
-| `distributed/` | Actor, learner, communication, and synchronization components |
-| `rewards/` | Reward functions and verifiers |
-| `evaluation/` | Benchmarks, metrics, and analysis |
-| `checkpointing/` | Planned checkpoint management |
-| `configs/` | Model, rollout, environment, and training configuration |
-| `tests/` | Planned focused tests |
-| `notebooks/` | Exploratory notebooks |
+| core/ | Shared agent contracts; config, protocol, and trajectory modules are placeholders. |
+| agents/ | Scenario registry, message board, context manager, one-turn runtime, parser, and sequential episode orchestrator. |
+| models/ | Local Qwen3-0.6B inference, tokenizer, KV cache, device selection, and provider-neutral backend contract. |
+| tools/ | Tool contracts, schema validation, trusted dispatch, and sandbox/browser adapters. |
+| environments/ | Environment protocol, scoped observations, Docker sandbox, and synthetic portal; coding/Countdown areas remain placeholders. |
+| tasks/ | Kashmir scenario and prompts; Countdown split files are currently empty; Scam/KYC is a placeholder. |
+| configs/ | Qwen, sandbox, browser, and fictional portal settings; training/rollout/environment subfolders are placeholders. |
+| evaluation/ | Bounded Stage 12.1 Qwen/browser diagnostic; no general evaluator or task suite. |
+| tests/ | Unit, component, and deterministic integration tests; see tests/README.md for boundaries. |
+| rollouts/ | Placeholder modules; no connected sample collector or durable trajectory pipeline. |
+| rewards/ | Placeholder modules; no verifier/reward API connected to episodes. |
+| algorithms/ | Loss module and GRPO/PPO/SFT areas are placeholders; no training loop. |
+| distributed/ | Placeholder actor/learner/synchronization modules; no distributed execution path. |
+| checkpointing/ | Empty placeholder; no save/restore API. |
+| experiments/ | Empty experiment-runner area. |
+| notebooks/ | Exploratory notebook. |
+| docs/ | Static HTML article, API reference, design notes, and folder guides. |
+| .github/ | GitHub funding metadata only. |
 
 ## Getting started
 
@@ -49,6 +59,34 @@ Install the dependencies:
 ```bash
 pip install -r requirements.txt
 ```
+
+### Select a JAX device
+
+The default installation uses JAX's CPU backend. For accelerator deployments, create a separate environment and install exactly one optional extra; do not combine the CPU, GPU, and TPU extras in the same environment. NVIDIA installation requires a supported Linux host and driver. Use the JAX installation guide to choose CUDA 12 or CUDA 13 for the machine.
+
+```bash
+# CPU
+python -m pip install -e ".[cpu]"
+python -m models.text_generation
+```
+
+```bash
+# NVIDIA GPU (Linux; replace [gpu] with [gpu-cuda12] for CUDA 12)
+python -m pip install -e ".[gpu]"
+python -c "import jax; print(jax.default_backend()); print(jax.devices())"
+python -m evaluation.run_stage12_1_validation --backend gpu
+```
+
+```bash
+# Google Cloud TPU VM
+python -m pip install -e ".[tpu]"
+python -c "import jax; print(jax.default_backend()); print(jax.devices())"
+python -m evaluation.run_stage12_1_validation --backend tpu
+```
+
+Use `--backend auto` to let JAX choose its default platform, or `cpu`, `gpu`, or `tpu` to require that platform. Explicit selections fail if JAX cannot find the requested backend. The model runs on one selected device; multi-device sharding is not implemented. Full Stage 12.1 validation requires Docker Engine and the configured browser and portal images on the evaluation host; the current environment launches them through that host's Docker CLI.
+
+The optional extras are mutually exclusive environment choices. The project dependencies use unpinned `jax` so they do not force the CPU extra when installing accelerator environments. `requirements.txt` is a default CPU-oriented install; install one `.[cpu]`, `.[gpu]`, or `.[tpu]` extra when creating an environment for a specific backend.
 
 Download Qwen3-0.6B assets into `models/qwen/`:
 

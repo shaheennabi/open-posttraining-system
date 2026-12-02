@@ -24,11 +24,15 @@ class AgentRuntime:
         backend: ModelBackend | None = None,
         generation: GenerationConfig | None = None,
         tool_registry: ToolRegistry | None = None,
+        *,
+        device_backend: str = "auto",
     ) -> None:
         if backend is None:
             from models.qwen3_backend import load_shared_backend
 
-            backend = load_shared_backend()
+            backend = load_shared_backend(device_backend)
+        elif device_backend not in {"auto", "gpu", "tpu", "cpu"}:
+            raise ValueError("device_backend must be one of: auto, gpu, tpu, cpu")
         if not callable(getattr(backend, "generate", None)):
             raise TypeError("backend must implement generate(ModelRequest) -> ModelResponse")
         if generation is None:
@@ -38,6 +42,7 @@ class AgentRuntime:
         if tool_registry is not None and not isinstance(tool_registry, ToolRegistry):
             raise TypeError("tool_registry must be a ToolRegistry")
         self._backend = backend
+        self._device_backend = device_backend
         self._generation = generation
         self._tool_registry = tool_registry
 

@@ -208,6 +208,9 @@ __marimo__/
 
 downloading the base-model/qwen
 qwen/
+!models/qwen/
+models/qwen/*
+!models/qwen/README.md
 log/
 
 my_env/
