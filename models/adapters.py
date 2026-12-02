@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+import math
 from types import MappingProxyType
 from typing import Protocol, TypeAlias
 
@@ -62,6 +63,72 @@ class ModelResponse:
                for key, value in metadata.items()):
             raise ValueError("metadata must contain string keys and scalar values")
         object.__setattr__(self, "metadata", MappingProxyType(metadata))
+
+
+@dataclass(frozen=True)
+class ModelCallRecord:
+    """Provider-neutral evidence about one model request and its parsed response."""
+
+    request_status: str
+    backend: str | None = None
+    model_name: str | None = None
+    device: str | None = None
+    latency_seconds: float | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    finish_reason: str | None = None
+    parse_status: str = "not_run"
+    action_type: str | None = None
+    validation_status: str = "not_run"
+    error_type: str | None = None
+    error_message: str | None = None
+    raw_generated_text: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.request_status not in {"succeeded", "failed"}:
+            raise ValueError("request_status must be succeeded or failed")
+        if self.parse_status not in {"not_run", "passed", "failed"}:
+            raise ValueError("parse_status must be not_run, passed, or failed")
+        if self.validation_status not in {"not_run", "passed", "failed"}:
+            raise ValueError("validation_status must be not_run, passed, or failed")
+        for name in ("input_tokens", "output_tokens"):
+            value = getattr(self, name)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
+                raise ValueError(f"{name} must be a nonnegative integer or None")
+        if self.latency_seconds is not None and (
+            isinstance(self.latency_seconds, bool)
+            or not isinstance(self.latency_seconds, (int, float))
+            or not math.isfinite(self.latency_seconds)
+            or self.latency_seconds < 0
+        ):
+            raise ValueError("latency_seconds must be finite and nonnegative or None")
+        for name in (
+            "backend", "model_name", "device", "finish_reason", "action_type",
+            "error_type", "error_message", "raw_generated_text",
+        ):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"{name} must be a string or None")
+
+    def to_dict(self, *, include_raw_output: bool = False) -> dict[str, object]:
+        result = {
+            "request_status": self.request_status,
+            "backend": self.backend,
+            "model_name": self.model_name,
+            "device": self.device,
+            "latency_seconds": self.latency_seconds,
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "finish_reason": self.finish_reason,
+            "parse_status": self.parse_status,
+            "action_type": self.action_type,
+            "validation_status": self.validation_status,
+            "error_type": self.error_type,
+            "error_message": self.error_message,
+        }
+        if include_raw_output:
+            result["raw_generated_text"] = self.raw_generated_text
+        return result
 
 
 class ModelBackend(Protocol):

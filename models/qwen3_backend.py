@@ -44,6 +44,15 @@ class Qwen3Backend:
         self._use_chat_template = use_chat_template
         self._enable_thinking = enable_thinking
 
+    @property
+    def observability_metadata(self) -> dict[str, str]:
+        """Return the selected model implementation and device without exposing weights."""
+        return {
+            "backend": type(self).__name__,
+            "model_name": MODEL_NAME,
+            "device": f"{self._selection.platform}:{self._selection.device.id}",
+        }
+
     @classmethod
     def from_config(
         cls,
@@ -123,7 +132,7 @@ class Qwen3Backend:
             output_tokens=details["output_tokens"],
             finish_reason=details["finish_reason"],
             metadata={
-                "model_name": MODEL_NAME,
+                **self.observability_metadata,
                 "decoding": "greedy",
                 "use_chat_template": self._use_chat_template,
                 "enable_thinking": self._enable_thinking,

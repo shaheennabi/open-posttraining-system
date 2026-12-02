@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
 
@@ -11,8 +12,9 @@ from agents.message_board import MessageBoard, SendResult
 from agents.context_manager import AgentContextManager
 from agents.registry import AgentRegistry
 from agents.runtime import AgentRuntime
-from core.types import Action, AgentSession, AgentSpec, EpisodeID, Observation, SessionStatus
+from core.types import Action, AgentSession, AgentSpec, EpisodeID, Message, Observation, SessionStatus
 from environments.base import Environment
+from models.adapters import ModelCallRecord
 from tools.contracts import ToolErrorKind, ToolResult
 from tools.dispatcher import ToolDispatcher, ToolDispatchError
 from tools.registry import ToolRegistry
@@ -41,6 +43,7 @@ class FailureInfo:
     message: str
     step_index: int | None = None
     agent_id: str | None = None
+    error_type: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -48,6 +51,7 @@ class FailureInfo:
             "message": self.message,
             "step_index": self.step_index,
             "agent_id": self.agent_id,
+            "error_type": self.error_type,
         }
 
 
@@ -63,8 +67,10 @@ class TurnResult:
     tool_result: ToolResult | None
     outcome: str
     failure: FailureInfo | None = None
+    model_call: ModelCallRecord | None = None
+    observed_messages: tuple[Message, ...] = ()
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, *, include_model_output: bool = False) -> dict[str, Any]:
         dispatch = self.dispatch_result
         if isinstance(dispatch, SendResult):
             dispatch_data = {
@@ -89,6 +95,8 @@ class TurnResult:
             "tool_result": self.tool_result.to_dict() if self.tool_result else None,
             "outcome": self.outcome,
             "failure": self.failure.to_dict() if self.failure else None,
+            "model_call": self.model_call.to_dict(include_raw_output=include_model_output)
+            if self.model_call else None,
         }
 
 
@@ -103,12 +111,17 @@ class EpisodeResult:
     cleanup_attempted: bool
     cleanup_succeeded: bool | None
     cleanup_error: str | None = None
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, *, include_model_output: bool = False) -> dict[str, Any]:
         return {
             "episode_id": self.episode_id,
             "status": self.status.value,
-            "turns": [turn.to_dict() for turn in self.turns],
+            "turns": [
+                turn.to_dict(include_model_output=include_model_output)
+                for turn in self.turns
+            ],
             "agent_session_states": {agent_id: dict(state) for agent_id, state in self.agent_session_states.items()},
             "pending_tool_results": {
                 agent_id: [result.to_dict() for result in results]
@@ -118,6 +131,8 @@ class EpisodeResult:
             "cleanup_attempted": self.cleanup_attempted,
             "cleanup_succeeded": self.cleanup_succeeded,
             "cleanup_error": self.cleanup_error,
+            "started_at": _timestamp(self.started_at),
+            "ended_at": _timestamp(self.ended_at),
         }
 
 
@@ -172,6 +187,7 @@ class EpisodeOrchestrator:
         if episode_id in self._used_episode_ids:
             raise ValueError(f"episode_id has already been used: {episode_id}")
         self._used_episode_ids.add(episode_id)
+        started_at = datetime.now(timezone.utc)
 
         sessions: dict[str, AgentSession] = {}
         turns: list[TurnResult] = []
@@ -210,6 +226,7 @@ class EpisodeOrchestrator:
                 unread = ()
                 observation = None
                 action = None
+                model_call = None
                 dispatch_result: SendResult | ToolResult | None = None
                 tool_result: ToolResult | None = None
                 context_recorded = False
@@ -249,6 +266,9 @@ class EpisodeOrchestrator:
                     action = self.runtime.run_turn(
                         agent, session, observation, tool_registry=tool_registry, context=context
                     )
+                    model_call = getattr(self.runtime, "last_model_call", None)
+                    if not isinstance(model_call, ModelCallRecord):
+                        model_call = None
                     phase = FailurePhase.ACTION_VALIDATION
                     if not isinstance(action, Action):
                         raise TypeError("AgentRuntime must return an Action")
@@ -305,9 +325,13 @@ class EpisodeOrchestrator:
                     turns.append(TurnResult(
                         episode_id, step_index, agent_id, session.turn_count,
                         observation.observation_id, action, dispatch_result, tool_result, outcome,
+                        model_call=model_call, observed_messages=tuple(observation.messages),
                     ))
                     continue
                 except Exception as exc:
+                    model_call = getattr(self.runtime, "last_model_call", None)
+                    if not isinstance(model_call, ModelCallRecord):
+                        model_call = None
                     failure = self._failure(phase, exc, step_index, agent_id)
                     if action is not None and observation is not None and not context_recorded:
                         context_recorded = True
@@ -326,6 +350,8 @@ class EpisodeOrchestrator:
                         episode_id, step_index, agent_id, session.turn_count,
                         observation.observation_id if observation else None,
                         action, dispatch_result, tool_result, "failed", failure,
+                        model_call=model_call,
+                        observed_messages=tuple(observation.messages) if observation else (),
                     ))
                     break
 
@@ -346,6 +372,7 @@ class EpisodeOrchestrator:
                     failure = self._failure(FailurePhase.CLEANUP, exc)
 
         self.context_manager.clear_episode(episode_id)
+        ended_at = datetime.now(timezone.utc)
 
         return EpisodeResult(
             episode_id=episode_id,
@@ -357,6 +384,8 @@ class EpisodeOrchestrator:
             cleanup_attempted=cleanup_attempted,
             cleanup_succeeded=cleanup_succeeded,
             cleanup_error=cleanup_error,
+            started_at=started_at,
+            ended_at=ended_at,
         )
 
     def _validate_schedule(self, schedule: Sequence[str]) -> tuple[str, ...]:
@@ -385,4 +414,12 @@ class EpisodeOrchestrator:
         step_index: int | None = None,
         agent_id: str | None = None,
     ) -> FailureInfo:
-        return FailureInfo(phase, f"{type(exc).__name__}: {exc}", step_index, agent_id)
+        return FailureInfo(phase, f"{type(exc).__name__}: {exc}", step_index, agent_id, type(exc).__name__)
+
+
+def _timestamp(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("episode timestamps must be timezone-aware")
+    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")

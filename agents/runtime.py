@@ -4,16 +4,22 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import datetime, timezone
+from time import perf_counter
 from typing import Any
 from uuid import uuid4
 
 from core.types import Action, ActionID, AgentSession, AgentSpec, Observation, SessionStatus
-from models.adapters import GenerationConfig, ModelBackend, ModelRequest, ModelResponse
+from models.adapters import GenerationConfig, ModelBackend, ModelCallRecord, ModelRequest, ModelResponse
 
 from agents.action_parser import parse_action_response
 from tools.registry import ToolRegistry
 from tools.contracts import ToolSpec
+
+
+def _metadata_string(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
 
 
 class AgentRuntime:
@@ -45,6 +51,7 @@ class AgentRuntime:
         self._device_backend = device_backend
         self._generation = generation
         self._tool_registry = tool_registry
+        self.last_model_call: ModelCallRecord | None = None
 
     def run_turn(
         self,
@@ -56,6 +63,7 @@ class AgentRuntime:
         context: Mapping[str, Any] | None = None,
     ) -> Action:
         """Generate and parse one action; message sending remains the caller's job."""
+        self.last_model_call = None
         self._validate_inputs(agent, session, observation)
         if session.session_status not in (SessionStatus.READY, SessionStatus.ACTIVE):
             raise ValueError(
@@ -78,26 +86,90 @@ class AgentRuntime:
             prompt=self._build_model_input(agent, observation, tool_specs, context=context),
             generation=self._generation,
         )
-        response = self._backend.generate(request)
+        started = perf_counter()
+        try:
+            response = self._backend.generate(request)
+        except Exception as exc:
+            self.last_model_call = ModelCallRecord(
+                request_status="failed",
+                **self._backend_metadata(),
+                latency_seconds=perf_counter() - started,
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+            )
+            raise
+        latency = perf_counter() - started
         if not isinstance(response, ModelResponse):
-            raise TypeError("backend.generate() must return a ModelResponse")
+            exc = TypeError("backend.generate() must return a ModelResponse")
+            self.last_model_call = ModelCallRecord(
+                request_status="failed",
+                **self._backend_metadata(),
+                latency_seconds=latency,
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+            )
+            raise exc
 
-        action_type, payload = parse_action_response(response.generated_text)
-        action = Action(
-            action_id=ActionID(uuid4().hex),
-            agent_id=agent.agent_id,
-            episode_id=session.episode_id,
-            observation_id=observation.observation_id,
-            step_index=observation.step_index,
-            action_type=action_type,
-            payload=payload,
-            created_at=datetime.now(timezone.utc),
+        metadata = {**self._backend_metadata(), **dict(response.metadata)}
+        self.last_model_call = ModelCallRecord(
+            request_status="succeeded",
+            backend=_metadata_string(metadata.get("backend")),
+            model_name=_metadata_string(metadata.get("model_name")),
+            device=_metadata_string(metadata.get("device")),
+            latency_seconds=latency,
+            input_tokens=response.input_tokens,
+            output_tokens=response.output_tokens,
+            finish_reason=response.finish_reason,
+            raw_generated_text=response.generated_text,
         )
-        action.validate_against(observation)
 
+        try:
+            action_type, payload = parse_action_response(response.generated_text)
+        except Exception as exc:
+            self.last_model_call = replace(
+                self.last_model_call,
+                parse_status="failed",
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+            )
+            raise
+        self.last_model_call = replace(self.last_model_call, parse_status="passed", action_type=action_type)
+
+        try:
+            action = Action(
+                action_id=ActionID(uuid4().hex),
+                agent_id=agent.agent_id,
+                episode_id=session.episode_id,
+                observation_id=observation.observation_id,
+                step_index=observation.step_index,
+                action_type=action_type,
+                payload=payload,
+                created_at=datetime.now(timezone.utc),
+            )
+            action.validate_against(observation)
+        except Exception as exc:
+            self.last_model_call = replace(
+                self.last_model_call,
+                validation_status="failed",
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+            )
+            raise
+
+        self.last_model_call = replace(self.last_model_call, validation_status="passed")
         session.session_status = SessionStatus.ACTIVE
         session.increment_turn()
         return action
+
+    def _backend_metadata(self) -> dict[str, str | None]:
+        metadata = getattr(self._backend, "observability_metadata", {})
+        if not isinstance(metadata, Mapping):
+            metadata = {}
+        return {
+            "backend": _metadata_string(metadata.get("backend")) or type(self._backend).__name__,
+            "model_name": _metadata_string(metadata.get("model_name")),
+            "device": _metadata_string(metadata.get("device")),
+        }
 
     @staticmethod
     def _validate_inputs(

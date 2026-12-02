@@ -233,3 +233,6 @@ research/beyond_fixed_directions_report_updated.tex
 research/main.tex
 research/extracted_expanded_outputs
 research/figures
+
+# Generated episode records
+run-data/
