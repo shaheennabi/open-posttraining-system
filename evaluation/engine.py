@@ -72,7 +72,7 @@ class EvaluationEngine:
             verifier_results=results,
             evaluated_at=evaluated,
             failures=failures,
-            metadata={"aggregation": "required-failure-then-required-error-then-inconclusive"},
+            metadata={"aggregation": "required-definitive-failure-then-required-error-then-inconclusive"},
         )
 
     def _verify(

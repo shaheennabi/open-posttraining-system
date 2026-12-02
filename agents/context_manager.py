@@ -181,7 +181,8 @@ class AgentContextManager:
                 "type": "send_result", "accepted": result.accepted,
                 "message_id": result.message.message_id if result.message else None,
                 "sequence": result.sequence,
-                "reason": result.reason, "duplicate": result.duplicate,
+                "reason": result.reason, "reason_code": result.reason_code,
+                "duplicate": result.duplicate,
             }
         return None
 

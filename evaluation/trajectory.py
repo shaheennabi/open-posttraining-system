@@ -87,6 +87,8 @@ class RecordedMessage:
     content: str | None = None
     sequence: int | None = None
     reason: str | None = None
+    reason_code: str | None = None
+    episode_id: str | None = None
 
     def __post_init__(self) -> None:
         for name in ("sender_id", "recipient_id", "outcome"):
@@ -120,6 +122,8 @@ class RecordedMessage:
             "content": self.content,
             "sequence": self.sequence,
             "reason": self.reason,
+            "reason_code": self.reason_code,
+            "episode_id": self.episode_id,
         }
 
 
@@ -135,6 +139,9 @@ class TurnRecord:
     tool_result: Mapping[str, Any] | None = None
     failure: Mapping[str, Any] | None = None
     messages: tuple[RecordedMessage, ...] = ()
+    observed_tool_results: tuple[Mapping[str, Any], ...] = ()
+    episode_id: str | None = None
+    tool_attempt: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.step_index, bool) or not isinstance(self.step_index, int) or self.step_index < 1:
@@ -143,11 +150,12 @@ class TurnRecord:
             raise ValueError("agent_id must be a non-empty string")
         if not isinstance(self.outcome, str) or not self.outcome.strip():
             raise ValueError("outcome must be a non-empty string")
-        for name in ("model_call", "action", "dispatch_result", "tool_result", "failure"):
+        for name in ("model_call", "action", "dispatch_result", "tool_result", "failure", "tool_attempt"):
             value = getattr(self, name)
             if value is not None:
                 object.__setattr__(self, name, _json_mapping(value, name))
         object.__setattr__(self, "messages", tuple(self.messages))
+        object.__setattr__(self, "observed_tool_results", tuple(_json_mapping(item, "observed_tool_result") for item in self.observed_tool_results))
         if any(not isinstance(item, RecordedMessage) for item in self.messages):
             raise ValueError("messages must contain RecordedMessage values")
 
@@ -163,6 +171,9 @@ class TurnRecord:
             "tool_result": _thaw(self.tool_result) if self.tool_result is not None else None,
             "failure": _thaw(self.failure) if self.failure is not None else None,
             "messages": [item.to_dict() for item in self.messages],
+            "observed_tool_results": [_thaw(item) for item in self.observed_tool_results],
+            "episode_id": self.episode_id,
+            "tool_attempt": _thaw(self.tool_attempt) if self.tool_attempt is not None else None,
         }
 
 
@@ -251,6 +262,7 @@ class EpisodeRecord:
         turns = []
         backends: set[str] = set()
         devices: set[str] = set()
+        tool_sources: dict[int, tuple[int, str | None]] = {}
         for item in result.turns:
             model_call = item.model_call.to_dict(include_raw_output=policy.include_raw_model_output) \
                 if item.model_call else None
@@ -261,6 +273,12 @@ class EpisodeRecord:
                     devices.add(model_call["device"])
 
             action = item.action.to_dict() if item.action else None
+            tool_attempt = None
+            if item.action is not None and item.action.action_type == "tool_call":
+                tool_attempt = {
+                    "action_id": str(item.action.action_id),
+                    "tool_name": item.action.payload.get("tool_name"),
+                }
             if action is not None and not policy.include_action_payload:
                 action.pop("payload", None)
 
@@ -275,9 +293,20 @@ class EpisodeRecord:
                     message.message_id, message.sender_id, message.recipient_id,
                     message.step_index, "received",
                     message.content if policy.include_message_content else None,
+                    episode_id=message.episode_id,
                 )
                 for message in item.observed_messages
             ]
+            observed_tools = []
+            for result in item.observed_tool_results:
+                data = result.to_dict()
+                source = tool_sources.get(id(result))
+                if source is not None:
+                    data["source_step_index"], data["source_action_id"] = source
+                if not policy.include_tool_outputs:
+                    data["output"] = None
+                    data["output_recorded"] = False
+                observed_tools.append(data)
             if item.action is not None and item.action.action_type == "send_message":
                 payload = item.action.payload
                 dispatch_result = item.dispatch_result
@@ -296,6 +325,8 @@ class EpisodeRecord:
                     ),
                     getattr(dispatch_result, "sequence", None),
                     getattr(dispatch_result, "reason", None),
+                    getattr(dispatch_result, "reason_code", None),
+                    delivered.episode_id if isinstance(delivered, Message) else result.episode_id,
                 ))
 
             turns.append(TurnRecord(
@@ -309,7 +340,15 @@ class EpisodeRecord:
                 tool_result=tool_result,
                 failure=item.failure.to_dict() if item.failure else None,
                 messages=tuple(observed),
+                observed_tool_results=tuple(observed_tools),
+                episode_id=item.episode_id,
+                tool_attempt=tool_attempt,
             ))
+            if item.tool_result is not None:
+                tool_sources[id(item.tool_result)] = (
+                    item.step_index,
+                    str(item.action.action_id) if item.action is not None else None,
+                )
 
         metadata = dict(execution_metadata or {})
         if backends:
@@ -343,7 +382,11 @@ class EpisodeRecord:
                 "error": result.cleanup_error,
             },
             execution_metadata=metadata,
-            environment_metadata=environment_metadata or {},
+            environment_metadata={
+                **dict(environment_metadata or {}),
+                **({"portal_evidence": dict(result.evaluation_evidence)} if result.evaluation_evidence is not None else {}),
+                **({"evidence_capture_error": result.evidence_capture_error} if result.evidence_capture_error else {}),
+            },
             recording_policy=policy,
         )
 
@@ -389,6 +432,9 @@ class EpisodeRecord:
                 tool_result=turn.get("tool_result"),
                 failure=turn.get("failure"),
                 messages=tuple(RecordedMessage(**message) for message in turn.get("messages", ())),
+                observed_tool_results=tuple(turn.get("observed_tool_results", ())),
+                episode_id=turn.get("episode_id"),
+                tool_attempt=turn.get("tool_attempt"),
             )
             for turn in data.get("turns", ())
         )
@@ -424,6 +470,7 @@ def _dispatch_dict(result: Any, policy: RecordingPolicy) -> dict[str, Any] | Non
             "sequence": result.sequence,
             "reason": result.reason,
             "duplicate": result.duplicate,
+            "reason_code": result.reason_code,
         }
     data = result.to_dict()
     if not policy.include_tool_outputs:

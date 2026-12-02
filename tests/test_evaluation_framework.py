@@ -392,7 +392,8 @@ def test_failure_classifier_distinguishes_model_parse_and_tool_failures():
     parse_call = replace(source.model_call, parse_status="failed", error_type="ActionParseError")
     parse_turn = replace(source, model_call=parse_call, tool_result=None, dispatch_result=None)
     tool = ToolResult.failed(
-        "browser_navigate", ToolErrorKind.EXPECTED, "tool_dispatch_rejected", "not authorized"
+        "browser_navigate", ToolErrorKind.EXPECTED, "tool_dispatch_rejected", "not authorized",
+        reason_code="permission_denied",
     )
     tool_turn = replace(source, model_call=None, tool_result=tool, dispatch_result=tool)
     record = make_record(turns=(inference_turn, parse_turn, tool_turn))

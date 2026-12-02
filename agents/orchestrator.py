@@ -69,6 +69,7 @@ class TurnResult:
     failure: FailureInfo | None = None
     model_call: ModelCallRecord | None = None
     observed_messages: tuple[Message, ...] = ()
+    observed_tool_results: tuple[ToolResult, ...] = ()
 
     def to_dict(self, *, include_model_output: bool = False) -> dict[str, Any]:
         dispatch = self.dispatch_result
@@ -79,6 +80,7 @@ class TurnResult:
                 "sequence": dispatch.sequence,
                 "reason": dispatch.reason,
                 "duplicate": dispatch.duplicate,
+                "reason_code": dispatch.reason_code,
             }
         elif isinstance(dispatch, ToolResult):
             dispatch_data = dispatch.to_dict()
@@ -97,6 +99,7 @@ class TurnResult:
             "failure": self.failure.to_dict() if self.failure else None,
             "model_call": self.model_call.to_dict(include_raw_output=include_model_output)
             if self.model_call else None,
+            "observed_tool_results": [result.to_dict() for result in self.observed_tool_results],
         }
 
 
@@ -113,6 +116,8 @@ class EpisodeResult:
     cleanup_error: str | None = None
     started_at: datetime | None = None
     ended_at: datetime | None = None
+    evaluation_evidence: Mapping[str, Any] | None = None
+    evidence_capture_error: str | None = None
 
     def to_dict(self, *, include_model_output: bool = False) -> dict[str, Any]:
         return {
@@ -133,6 +138,8 @@ class EpisodeResult:
             "cleanup_error": self.cleanup_error,
             "started_at": _timestamp(self.started_at),
             "ended_at": _timestamp(self.ended_at),
+            "evaluation_evidence": dict(self.evaluation_evidence) if self.evaluation_evidence is not None else None,
+            "evidence_capture_error": self.evidence_capture_error,
         }
 
 
@@ -196,6 +203,8 @@ class EpisodeOrchestrator:
         cleanup_attempted = False
         cleanup_succeeded: bool | None = None
         cleanup_error: str | None = None
+        evaluation_evidence = None
+        evidence_capture_error = None
         initialized = False
         tool_registry: ToolRegistry | None = None
         dispatcher: ToolDispatcher | None = None
@@ -311,6 +320,7 @@ class EpisodeOrchestrator:
                                 ToolErrorKind.EXPECTED,
                                 "tool_dispatch_rejected",
                                 str(exc),
+                                reason_code=exc.reason_code,
                             )
                         dispatch_result = tool_result
                         pending_results[agent_id].append(tool_result)
@@ -326,6 +336,7 @@ class EpisodeOrchestrator:
                         episode_id, step_index, agent_id, session.turn_count,
                         observation.observation_id, action, dispatch_result, tool_result, outcome,
                         model_call=model_call, observed_messages=tuple(observation.messages),
+                        observed_tool_results=results_for_turn,
                     ))
                     continue
                 except Exception as exc:
@@ -352,6 +363,7 @@ class EpisodeOrchestrator:
                         action, dispatch_result, tool_result, "failed", failure,
                         model_call=model_call,
                         observed_messages=tuple(observation.messages) if observation else (),
+                        observed_tool_results=results_for_turn if observation else (),
                     ))
                     break
 
@@ -361,6 +373,22 @@ class EpisodeOrchestrator:
                         session.session_status = SessionStatus.COMPLETED
 
         if initialized:
+            capture = getattr(self.environment, "capture_evaluation_evidence", None)
+            if callable(capture):
+                try:
+                    snapshot = capture(episode_id)
+                    if not isinstance(snapshot, Mapping):
+                        raise TypeError("capture_evaluation_evidence must return a mapping")
+                    environment_id = getattr(self.environment, "evidence_source_id", type(self.environment).__name__)
+                    evaluation_evidence = {
+                        "schema_version": 1,
+                        "episode_id": episode_id,
+                        "source": str(environment_id),
+                        "captured_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                        "data": dict(snapshot),
+                    }
+                except Exception as exc:
+                    evidence_capture_error = f"{type(exc).__name__}: {exc}"
             cleanup_attempted = True
             try:
                 self.environment.close_episode(episode_id)
@@ -386,6 +414,8 @@ class EpisodeOrchestrator:
             cleanup_error=cleanup_error,
             started_at=started_at,
             ended_at=ended_at,
+            evaluation_evidence=evaluation_evidence,
+            evidence_capture_error=evidence_capture_error,
         )
 
     def _validate_schedule(self, schedule: Sequence[str]) -> tuple[str, ...]:

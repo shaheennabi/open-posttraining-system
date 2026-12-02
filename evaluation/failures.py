@@ -94,12 +94,9 @@ def classify_failures(episode: EpisodeRecord) -> tuple[FailureRecord, ...]:
         error = tool_result.get("error") if tool_result else None
         if isinstance(error, Mapping):
             code = str(error.get("code") or "")
+            reason_code = error.get("reason_code")
             if code == "tool_dispatch_rejected":
-                category = (
-                    FailureCategory.TOOL_AUTHORIZATION
-                    if "not authorized" in str(error.get("message") or "").lower()
-                    else FailureCategory.UNKNOWN
-                )
+                category = FailureCategory.TOOL_AUTHORIZATION if reason_code == "permission_denied" else FailureCategory.AGENT_DECISION
             else:
                 category = FailureCategory.TOOL_EXECUTION
             records.append(_make(

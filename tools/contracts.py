@@ -79,18 +79,23 @@ class ToolResult:
             except (TypeError, ValueError) as exc:
                 raise ValueError("output must be JSON-compatible") from exc
         if self.error is not None:
-            if not isinstance(self.error, Mapping) or set(self.error) != {"kind", "code", "message"}:
-                raise ValueError("error must contain kind, code, and message")
+            if not isinstance(self.error, Mapping) or not {"kind", "code", "message"} <= set(self.error) or set(self.error) - {"kind", "code", "message", "reason_code"}:
+                raise ValueError("error must contain kind, code, and message, with an optional reason_code")
             data = dict(self.error)
             if data["kind"] not in {kind.value for kind in ToolErrorKind}:
                 raise ValueError("error.kind must be expected or unexpected")
             if any(not isinstance(data[key], str) or not data[key] for key in ("kind", "code", "message")):
                 raise ValueError("error fields must be non-empty strings")
+            if "reason_code" in data and (not isinstance(data["reason_code"], str) or not data["reason_code"]):
+                raise ValueError("error.reason_code must be a non-empty string")
             object.__setattr__(self, "error", MappingProxyType(data))
 
     @classmethod
-    def failed(cls, tool_name: str, kind: ToolErrorKind, code: str, message: str) -> ToolResult:
-        return cls(tool_name, False, error={"kind": kind.value, "code": code, "message": message})
+    def failed(cls, tool_name: str, kind: ToolErrorKind, code: str, message: str, *, reason_code: str | None = None) -> ToolResult:
+        error = {"kind": kind.value, "code": code, "message": message}
+        if reason_code is not None:
+            error["reason_code"] = reason_code
+        return cls(tool_name, False, error=error)
 
     def to_dict(self) -> dict[str, Any]:
         return {

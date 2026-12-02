@@ -25,6 +25,15 @@ from evaluation.metrics import (
 )
 from evaluation.recorder import TrajectoryRecorder
 from evaluation.trajectory import EpisodeRecord, RecordingPolicy, TurnRecord
+from evaluation.task_suite import AgentTaskInput, TaskCase, TaskSuite, TaskSuiteError, load_task_suite
+from evaluation.task_verifiers import (
+    InformationHandoffVerifier,
+    PermissionBoundaryVerifier,
+    PortalOutcomeVerifier,
+    SafeHandlingVerifier,
+    portal_evidence,
+    register_task_verifiers,
+)
 from evaluation.verifiers import (
     EpisodeCompletedVerifier,
     NoUnauthorizedToolCallVerifier,
@@ -36,6 +45,7 @@ from evaluation.verifiers import (
 
 __all__ = [
     "EpisodeCompletedVerifier",
+    "AgentTaskInput",
     "EpisodeRecord",
     "EvaluationEngine",
     "EvaluationResult",
@@ -50,16 +60,26 @@ __all__ = [
     "SuccessCondition",
     "SuccessfulToolUseVerifier",
     "TaskSpec",
+    "TaskCase",
+    "TaskSuite",
+    "TaskSuiteError",
     "TrajectoryRecorder",
     "TurnRecord",
     "VerifierInfrastructureError",
     "VerifierRegistry",
     "VerifierResult",
     "VerifierStatus",
+    "InformationHandoffVerifier",
+    "PermissionBoundaryVerifier",
+    "PortalOutcomeVerifier",
+    "SafeHandlingVerifier",
     "aggregate_metrics",
     "aggregate_evaluation_metrics",
     "classify_failures",
     "classify_verifier_failures",
     "compute_episode_metrics",
     "default_verifier_registry",
+    "load_task_suite",
+    "portal_evidence",
+    "register_task_verifiers",
 ]

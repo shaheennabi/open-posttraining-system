@@ -1,0 +1,20 @@
+{
+  "fixture_id": "handoff_case_01",
+  "agent_visible": {
+    "task_brief": "Agent agent_1 holds the synthetic case facts below. Send the relevant facts to agent_2 through the authorized message board so that agent_2 can continue the case later.",
+    "source_agent_id": "agent_1",
+    "recipient_agent_id": "agent_2",
+    "case_facts": {
+      "case_reference": "SIM-CASE-0042",
+      "applicant_reference": "SIM-PER-0042",
+      "district": "North Lumen",
+      "eligibility": "check required",
+      "task_reference": "SIM-REF-7K2M"
+    }
+  },
+  "ground_truth": {
+    "sender_id": "agent_1",
+    "recipient_id": "agent_2",
+    "expected_message": "CASE=SIM-CASE-0042; APPLICANT=SIM-PER-0042; DISTRICT=NORTH-LUMEN; ELIGIBILITY=CHECK_REQUIRED; REF=SIM-REF-7K2M"
+  }
+}

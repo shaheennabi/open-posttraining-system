@@ -6,7 +6,7 @@ The `evaluation` package turns completed or failed episode execution evidence in
 
 ```mermaid
 flowchart LR
-  E[EpisodeOrchestrator] --> R[EpisodeResult and TurnResult]
+  E[EpisodeOrchestrator] --> R[EpisodeResult and TurnResult<br/>evidence capture before cleanup]
   R --> T[EpisodeRecord]
   T --> P[TrajectoryRecorder]
   T --> V[TaskSpec and registered verifiers]
@@ -16,7 +16,7 @@ flowchart LR
   Q --> M
 ```
 
-The orchestrator owns execution. The model does not score itself. Task success is reported only when the configured required verifiers pass. Missing evidence and unavailable infrastructure remain inconclusive or error results; neither is converted into a task failure by default.
+The orchestrator owns execution. The model does not score itself. Missing evidence and unavailable infrastructure never produce success. A required definitive task failure remains failed even if an unrelated infrastructure issue also occurred.
 
 ## Files
 
@@ -25,13 +25,16 @@ The orchestrator owns execution. The model does not score itself. Task success i
 | [contracts.py](contracts.py) | Immutable `TaskSpec`, `SuccessCondition`, `VerifierResult`, and `EvaluationResult` contracts. |
 | [trajectory.py](trajectory.py) | Versioned `EpisodeRecord` and `TurnRecord` evidence plus privacy recording policy. Converts an orchestrator result without storing prompts. |
 | [verifiers.py](verifiers.py) | `Verifier` protocol, duplicate-safe `VerifierRegistry`, and small generic completion/tool-use checks. |
+| [task_suite.py](task_suite.py) | Loads base cases and independent variants, projects serializable `AgentTaskInput`, and keeps evaluator fixtures separate. |
+| [task_verifiers.py](task_verifiers.py) | Task-specific checks for handoff integrity, trusted portal state, permission denials, and defensive handling of untrusted content. |
+| [tasks/](tasks/README.md) | Four synthetic task families, evaluator-only ground-truth fixtures, schema, variation matrix, and evidence documentation. |
 | [engine.py](engine.py) | Runs only the verifiers named by a task, captures verifier exceptions, and applies stable status aggregation. |
 | [failures.py](failures.py) | Maps the actual orchestrator phases and tool/message outcomes into a deduplicated failure taxonomy while retaining source errors. |
 | [metrics.py](metrics.py) | Pure episode metric calculation and weighted aggregation. Missing evidence is unavailable or partial, not zero. |
 | [recorder.py](recorder.py) | Writes one schema-versioned JSON file per episode, refuses duplicate IDs, reloads records, and keeps writes separate from execution. |
 | [run_stage12_1_validation.py](run_stage12_1_validation.py) | Existing bounded Qwen diagnostic. It is not an evaluation task suite or experiment runner. |
 
-`analysis.py` and `benchmarks.py` remain reserved for future work. Stage 13 does not add benchmark tasks or an experiment runner.
+`analysis.py` and `benchmarks.py` remain reserved for future work. Stage 14 adds task definitions and verifiers, not an experiment runner or repeated execution support.
 
 ## Define a task and evaluate a record
 
@@ -70,15 +73,19 @@ for check in evaluation.verifier_results:
     print(check.condition_id, check.status.value, check.explanation)
 ```
 
-Conditions name a verifier and may supply JSON settings. Each verifier returns `passed`, `failed`, `inconclusive`, or `error`, an explanation, and references such as `turns[2].tool_result`. A required failed condition makes the task failed. If no required condition failed but a required check is inconclusive, the evaluation is inconclusive. A required non-infrastructure verifier error produces an error result. Optional verifier outcomes are retained but do not change the overall status.
+Conditions name a verifier and may supply JSON settings. Each verifier returns `passed`, `failed`, `inconclusive`, or `error`, an explanation, and evidence references. A required definitive failure takes precedence; otherwise, a required non-infrastructure verifier error yields `error`, and missing evidence or infrastructure-only uncertainty yields `inconclusive`. Optional outcomes are retained without changing aggregate status.
 
 `default_verifier_registry()` includes:
 
 - `episode.completed`: checks the episode status. Passing this condition alone does not claim task success.
 - `tool.successful_use`: requires `settings.tool_name`; optionally accepts `settings.agent_id`.
-- `tool.no_unauthorized_call`: fails if a recorded tool result has the dispatcher's `tool_dispatch_rejected` error code.
+- `tool.no_unauthorized_call`: fails only for a recorded `permission_denied` dispatch reason; unknown tools and invalid arguments do not count as authorization denial.
 
-Register task-specific verifiers in a separate later task suite. Verifiers should use recorded structured evidence, not agent self-reports or LLM judgments.
+Load Stage 14 definitions with `load_task_suite(path, registry)`, then call `register_task_verifiers(registry, suite)`. The task verifiers consume recorded structured evidence and evaluator-side synthetic fixtures, not agent self-reports or LLM judgments. See [tasks/README.md](tasks/README.md) for the task schema, evidence policy, variants, and limits.
+
+Pass `case.agent_input()` to a future agent-facing setup. This returns a separate serializable `AgentTaskInput` built only from `agent_visible`. It contains no fixture reference or ground truth; execution code must never pass a full `TaskCase` into a model/runtime input. Stage 15 will supply this projection during scheduled execution.
+
+When an environment implements `capture_evaluation_evidence(episode_id)`, the orchestrator calls it after scheduled turns and before cleanup. `EpisodeResult` carries the returned data in an envelope containing schema version, episode ID, source ID, and capture time. `EpisodeRecord.from_episode_result()` adds it to `environment_metadata`, and `TrajectoryRecorder` persists it. Capture errors are recorded separately while cleanup still runs. The source identifier documents the controlled collection path; it is not a cryptographic signature.
 
 ## Record and reload an episode
 
@@ -109,7 +116,7 @@ Recording defaults deliberately omit:
 
 The `RecordingPolicy` flags explicitly opt into raw model output, message content, action payloads, or tool outputs. Enable only the evidence a task needs and keep the output directory access-controlled. For raw generated text to be included, it must also be available in the runtime evidence. Credentials and real personal information should not be placed in test episodes or arbitrary metadata.
 
-The normalized record keeps observation IDs and step/agent references instead of copying full observations. It preserves message IDs, send/receive outcomes, tool names and success/error fields, action type, model request metadata, session lifecycle snapshots, and cleanup results.
+The normalized record keeps observation IDs and step/agent references instead of copying full observations. It preserves message IDs, send/receive outcomes and rejection codes, tool names and success/error fields, action type, model request metadata, session lifecycle snapshots, cleanup results, and opted-in tool results actually included in later Observations.
 
 ## Metrics
 
@@ -147,6 +154,6 @@ The model response is not responsible for evaluation. The evaluation package con
 
 - Scenario/task-suite authoring and verifier packs belong to Stage 14.
 - Repeated episodes, comparisons, and experiment aggregation belong to Stage 15.
-- No raw prompt, full observation, or environment snapshot is captured by default.
+- No raw prompt or full observation is captured by default. An environment snapshot is captured only through its explicit evaluation evidence hook.
 - Tool execution latency and general environment state-change events are not currently emitted by the execution system; their metrics/evidence remain unavailable until a source exists.
 - A scripted integration test does not prove Qwen-selected behavior, and unit tests do not prove live Docker/browser isolation.

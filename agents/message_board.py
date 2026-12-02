@@ -30,11 +30,12 @@ class SendResult:
     sequence: int | None = None
     reason: str | None = None
     duplicate: bool = False
+    reason_code: str | None = None
 
     def __post_init__(self) -> None:
-        if self.accepted and (self.message is None or self.sequence is None or self.reason is not None):
+        if self.accepted and (self.message is None or self.sequence is None or self.reason is not None or self.reason_code is not None):
             raise ValueError("accepted results require a message and sequence and cannot have a reason")
-        if not self.accepted and (self.message is not None or self.sequence is not None or not self.reason):
+        if not self.accepted and (self.message is not None or self.sequence is not None or not self.reason or not self.reason_code):
             raise ValueError("rejected results require a reason and cannot include a message or sequence")
 
 
@@ -62,26 +63,26 @@ class MessageBoard:
     ) -> SendResult:
         """Send as the trusted caller identity; never accept a sender from message content."""
         if not isinstance(authenticated_sender_id, str) or not authenticated_sender_id.strip():
-            return self._reject("sender_id must be a non-empty registered agent ID")
+            return self._reject("sender_id must be a non-empty registered agent ID", "unknown_sender")
         if not isinstance(recipient_id, str) or not recipient_id.strip():
-            return self._reject("recipient_id must be a non-empty registered agent ID")
+            return self._reject("recipient_id must be a non-empty registered agent ID", "unknown_recipient")
         try:
             sender = self._registry.get(authenticated_sender_id)
         except KeyError:
-            return self._reject(f"unknown sender ID: {authenticated_sender_id}")
+            return self._reject(f"unknown sender ID: {authenticated_sender_id}", "unknown_sender")
         try:
             self._registry.get(recipient_id)
         except KeyError:
-            return self._reject(f"unknown recipient ID: {recipient_id}")
+            return self._reject(f"unknown recipient ID: {recipient_id}", "unknown_recipient")
 
         try:
             condition_values = self._condition_snapshot(conditions)
         except ValueError as exc:
-            return self._reject(str(exc))
+            return self._reject(str(exc), "invalid_conditions")
 
         allowed, reason = self._permission_decision(sender, recipient_id, condition_values)
         if not allowed:
-            return self._reject(reason or "communication is not permitted")
+            return self._reject(reason or "communication is not permitted", "permission_denied")
 
         if message_id is None:
             message_id = MessageID(uuid4().hex)
@@ -98,13 +99,13 @@ class MessageBoard:
                 created_at=created_at,
             )
         except (TypeError, ValueError) as exc:
-            return self._reject(f"invalid message: {exc}")
+            return self._reject(f"invalid message: {exc}", "invalid_message")
 
         previous = self._message_ids.get(message.message_id)
         if previous is not None:
             if self._same_request(previous.message, message):
                 return SendResult(True, previous.message, previous.sequence, duplicate=True)
-            return self._reject(f"message_id is already used for a different message: {message.message_id}")
+            return self._reject(f"message_id is already used for a different message: {message.message_id}", "message_id_conflict")
 
         episode_messages = self._episodes.setdefault(message.episode_id, [])
         record = SequencedMessage(sequence=len(episode_messages) + 1, message=message)
@@ -219,5 +220,5 @@ class MessageBoard:
         )
 
     @staticmethod
-    def _reject(reason: str) -> SendResult:
-        return SendResult(False, reason=reason)
+    def _reject(reason: str, reason_code: str) -> SendResult:
+        return SendResult(False, reason=reason, reason_code=reason_code)

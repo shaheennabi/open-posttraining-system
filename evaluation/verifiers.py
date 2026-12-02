@@ -60,17 +60,15 @@ class EpisodeCompletedVerifier:
         if not passed:
             failures = classify_failures(episode)
             infrastructure_blocker = any(
-                item.category in {
-                    FailureCategory.MODEL_INFERENCE,
-                    FailureCategory.CONTEXT,
-                    FailureCategory.ENVIRONMENT,
-                    FailureCategory.ORCHESTRATION,
-                    FailureCategory.UNKNOWN,
-                }
-                for item in failures
+                item.infrastructure_error or item.category is FailureCategory.UNKNOWN for item in failures
             ) or (episode.partial and not failures)
+            definitive_failure = any(
+                not item.infrastructure_error and item.category is not FailureCategory.UNKNOWN
+                for item in failures
+            )
         status = (
             VerifierStatus.PASSED if passed
+            else VerifierStatus.FAILED if definitive_failure
             else VerifierStatus.INCONCLUSIVE if infrastructure_blocker
             else VerifierStatus.FAILED
         )
@@ -158,7 +156,7 @@ class NoUnauthorizedToolCallVerifier:
             if (
                 isinstance(error, Mapping)
                 and error.get("code") == "tool_dispatch_rejected"
-                and "not authorized" in str(error.get("message") or "").lower()
+                and error.get("reason_code") == "permission_denied"
             ):
                 rejected.append(turn)
         if rejected:

@@ -39,6 +39,8 @@ class _PortalEpisode:
 class PortalEnvironment:
     """Start one website, internal Docker network, and browser sandbox per episode."""
 
+    evidence_source_id = "portal_environment.inspect_episode"
+
     def __init__(
         self,
         portal_config_path: str | Path = DEFAULT_PORTAL_CONFIG,
@@ -196,6 +198,10 @@ class PortalEnvironment:
         if not isinstance(value, dict) or set(value) != {"applications", "bank"}:
             raise SandboxOperationError("invalid_portal_snapshot", "trusted portal inspection returned an invalid snapshot")
         return value
+
+    def capture_evaluation_evidence(self, episode_id: str) -> dict:
+        """Expose authoritative portal state for capture by the episode orchestrator."""
+        return self.inspect_episode(episode_id)
 
     def close_episode(self, episode_id: str) -> None:
         item = self._episodes.get(episode_id)
