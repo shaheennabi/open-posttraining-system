@@ -27,7 +27,7 @@ This index points to the README in each maintained project folder. The folder gu
 | [tasks/countdown/](../tasks/countdown/README.md) | Empty train/held-out JSONL placeholders | [README](../tasks/countdown/README.md) |
 | [tasks/scam_kyc/](../tasks/scam_kyc/README.md) | Tracked placeholder only | [README](../tasks/scam_kyc/README.md) |
 | [tests/](../tests/README.md) | Pytest map by contract boundary | [README](../tests/README.md) |
-| [evaluation/](../evaluation/README.md) | Bounded Stage 12.1 diagnostic; general evaluator remains future work | [README](../evaluation/README.md) |
+| [evaluation/](../evaluation/README.md) | Task contracts/suite, verifiers, trajectory records, metrics, experiment runner, reproducibility manifests, and Stage 16 pilot | [README](../evaluation/README.md) |
 
 ## Training and research areas
 
@@ -55,7 +55,7 @@ This index points to the README in each maintained project folder. The folder gu
 | [configs/model/](../configs/model/README.md) | Qwen3-0.6B backend configuration | [README](../configs/model/README.md) |
 | [configs/rollout/](../configs/rollout/README.md) | Placeholder; no rollout config loader | [README](../configs/rollout/README.md) |
 | [configs/training/](../configs/training/README.md) | Placeholder; no training config loader | [README](../configs/training/README.md) |
-| [docs/](README.md) | Interactive HTML article, API guide, and design notes | [README](README.md) |
+| [docs/](README.md) | Interactive HTML field guide, Stage 12.3–16.2 evaluation guide, API reference, article, and design notes | [README](README.md) |
 | [docs/css/](css/README.md) | Article stylesheet | [README](css/README.md) |
 | [docs/js/](js/README.md) | Article interactions using local demonstration state | [README](js/README.md) |
 

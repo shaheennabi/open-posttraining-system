@@ -1,56 +1,67 @@
 # Open Post-Training System
 
-## Technical documentation
+An open research codebase for building and evaluating long-horizon, multi-agent post-training infrastructure. It starts with a from-scratch JAX implementation of Qwen3-0.6B, then connects that model to independent agents, controlled environments, tools, episode records, and evaluation infrastructure.
 
-The [interactive technical guide](docs/index.html) explains the agent contracts, message board, Qwen3 backend integration, persistent context, tool authorization, sandbox, synthetic portal, and episode orchestration. Supporting references are in [`docs/`](docs/README.md), including the [API reference](docs/api-reference.md), [architecture decisions](docs/architecture-decisions.md), [folder inventory](docs/folder-inventory.md), and [Substack Part 2 draft](docs/substack-part-2.md).
+## Read the documentation
 
-An open research codebase exploring how to build post-training infrastructure for long-horizon, multi-agent tasks. The project is being developed from the model layer upward, beginning with a hands-on JAX implementation of Qwen3-0.6B.
+- [Interactive Part 2 guide](docs/index.html) — follows agent identity, communication, model requests, cross-turn context, tools, sandboxing, evaluation, and a complete episode flow.
+- [Part 2 article draft](docs/substack-part-2.md) — the long-form explanation of the implementation and its design decisions.
+- [Evaluation and experiments guide](docs/evaluation-and-experiments.md) — task cases, verifiers, trajectory recording, metrics, experiments, reproducibility, and the Stage 16.2 accelerator pilot.
+- [API reference](docs/api-reference.md), [architecture decisions](docs/architecture-decisions.md), and [folder inventory](docs/folder-inventory.md).
+
+The Part 2 guide is also included in the companion GitHub Pages repository under `open-posttraining/part-2/`. The files in this repository's `docs/` directory are the source of that guide.
 
 ## Current status
 
-The Qwen3 model-loading and inference path is the most developed part of the repository. The broader agent, rollout, environment, reward, and learner architecture is being scaffolded; it is not yet a complete end-to-end reinforcement-learning system.
+The repository now contains a working multi-agent execution and evaluation harness, including a synthetic browser task world and reproducible experiment infrastructure. It is not yet a complete reinforcement-learning training system: the learner, connected rollout collection, reward optimization, and distributed training path are not implemented.
 
-### Implemented so far
+### Implemented
 
-- **Qwen3-0.6B forward model:** JAX implementation of the decoder model, including grouped-query attention, RoPE, RMSNorm/QK-Norm, and the gated MLP.
-- **Checkpoint loading:** loads local Qwen3 safetensors and stacks transformer-layer weights for the JAX model.
-- **Tokenizer and generation:** local Qwen3 tokenizer, autoregressive generation, and a growing KV cache.
-- **Pallas experiment:** a standalone flash-attention prototype exists, but is not connected to the Qwen3 forward path.
-- **System structure:** initial directories for agents, environments, tasks, rollouts, rewards, algorithms, distributed training, evaluation, and checkpointing.
+- **Qwen3-0.6B in JAX:** model definition, checkpoint loading, tokenizer, autoregressive generation, request-local KV cache, and configurable CPU/GPU/TPU device placement.
+- **Multi-agent execution:** ten-agent scenario registry, prompt loading, permissioned message board, isolated agent context, structured action parsing, tool authorization/dispatch, and sequential episode orchestration.
+- **Controlled environments:** Docker sandbox and browser adapters, plus a fictional benefits portal backed by synthetic application and ledger state.
+- **Evaluation framework:** versioned task cases and fixtures, verifier contracts and registry, evidence-aware evaluation, episode trajectory records, metrics, and failure classification.
+- **Experiment infrastructure:** repeated trials, explicit communication conditions, persisted trial/evaluation records, reproducibility manifests, and condition comparisons. A portable accelerator pilot runner is available.
+- **Tests and documentation:** unit, component, and deterministic integration coverage, with package guides and the interactive Part 2 article under `docs/`.
 
-### Still in progress
+### Execution evidence and limits
 
-- Connecting agents, environments, rollout collection, rewards, and a learner into a training loop.
-- Implementing the Countdown environment and supplying its train and held-out task data.
-- Implementing training algorithms and validating their gradients and behavior.
-- Building distributed execution, checkpointing, and task-specific evaluation.
+Automated tests and scripted integrations exercise many interfaces, but they are not equivalent to a full model-driven episode. Earlier local project notes record a single CPU Qwen3 inference-to-Action turn; that was not a task-completion episode. The Lightning AI Tesla T4 preflight details are recorded as user-reported because its logs and result bundle are not present in this checkout.
 
-Directories and files for these planned components are scaffolding, not claims that those components are already implemented.
+The paired 70-turn B/C portal experiment has not been run with persisted results. There are no verified B/C task-completion results or research conclusions. The next planned evaluation is to repeat preflight on Kaggle TPU and then execute the paired experiment, retaining its result bundle for review.
+
+### Still to build or validate
+
+- A connected RL learner and training loop, including reward optimization.
+- A rollout collection pipeline connected to episode execution. Evaluation trajectory recording exists, but it is not a training-sample collector.
+- Distributed actor/learner execution and training checkpoint save/restore.
+- Broader model-driven evaluation of the long-horizon research task and verified real-execution evidence for accelerator, Docker, and browser paths.
+- Research analysis beyond the experiment runner's current descriptive comparisons.
 
 ## Repository layout and folder guides
 
-Each maintained folder has a README explaining its actual contents, place in the system, and callable/configuration interfaces. Start with the [folder inventory](docs/folder-inventory.md), then open that folder's guide for exact inputs and expected results.
+Each maintained folder has a README describing its actual contents, role in the system, and available calls or configuration. Start with the [folder inventory](docs/folder-inventory.md), then use the local guide for the folder you are working in.
 
-| Area | What is implemented here |
+| Area | Current role |
 | --- | --- |
-| core/ | Shared agent contracts; config, protocol, and trajectory modules are placeholders. |
-| agents/ | Scenario registry, message board, context manager, one-turn runtime, parser, and sequential episode orchestrator. |
-| models/ | Local Qwen3-0.6B inference, tokenizer, KV cache, device selection, and provider-neutral backend contract. |
-| tools/ | Tool contracts, schema validation, trusted dispatch, and sandbox/browser adapters. |
-| environments/ | Environment protocol, scoped observations, Docker sandbox, and synthetic portal; coding/Countdown areas remain placeholders. |
-| tasks/ | Kashmir scenario and prompts; Countdown split files are currently empty; Scam/KYC is a placeholder. |
-| configs/ | Qwen, sandbox, browser, and fictional portal settings; training/rollout/environment subfolders are placeholders. |
-| evaluation/ | Bounded Stage 12.1 Qwen/browser diagnostic; no general evaluator or task suite. |
-| tests/ | Unit, component, and deterministic integration tests; see tests/README.md for boundaries. |
-| rollouts/ | Placeholder modules; no connected sample collector or durable trajectory pipeline. |
-| rewards/ | Placeholder modules; no verifier/reward API connected to episodes. |
-| algorithms/ | Loss module and GRPO/PPO/SFT areas are placeholders; no training loop. |
-| distributed/ | Placeholder actor/learner/synchronization modules; no distributed execution path. |
-| checkpointing/ | Empty placeholder; no save/restore API. |
-| experiments/ | Empty experiment-runner area. |
-| notebooks/ | Exploratory notebook. |
-| docs/ | Static HTML article, API reference, design notes, and folder guides. |
-| .github/ | GitHub funding metadata only. |
+| `core/` | Shared agent records, validation, and serialization; the older trajectory placeholder is not the evaluation recorder. |
+| `agents/` | Agent registry, message board, context manager, runtime, action parser, and episode orchestrator. |
+| `models/` | Qwen3-0.6B implementation and backend interface, tokenizer, KV cache, checkpoint loading, and device placement. |
+| `tools/` | Tool contracts, schema validation, trusted dispatch, and sandbox/browser adapters. |
+| `environments/` | Scoped observations, Docker sandbox, and synthetic portal; coding and Countdown environments remain placeholders. |
+| `tasks/` | Kashmir scenario and prompts; Countdown data and Scam/KYC areas remain placeholders. Evaluation task cases and fixtures are under `evaluation/tasks/`. |
+| `configs/` | Qwen, sandbox, browser, and fictional portal configuration; training and rollout configuration areas remain placeholders. |
+| `evaluation/` | Task suite, verifiers, trajectory recorder, metrics, failure classification, sequential experiment runner, reproducibility records, and accelerator pilot. |
+| `tests/` | Unit, component, and deterministic integration tests; see `tests/README.md` for coverage boundaries. |
+| `rollouts/` | Reserved training-data collection package; no connected sample collector yet. |
+| `rewards/` | Reserved reward package; task verifiers currently live in `evaluation/`. |
+| `algorithms/` | GRPO/PPO/SFT areas are placeholders; no connected learner or training loop. |
+| `distributed/` | Reserved actor/learner infrastructure; no distributed execution path yet. |
+| `checkpointing/` | Reserved training checkpoint package; no training save/restore API yet. |
+| `experiments/` | Project-specific experiment directory; the reusable runner is in `evaluation/`. |
+| `notebooks/` | Exploratory notebooks. |
+| `docs/` | Interactive article, API and architecture references, folder guides, and evaluation/experiment documentation. |
+| `.github/` | GitHub repository metadata. |
 
 ## Getting started
 

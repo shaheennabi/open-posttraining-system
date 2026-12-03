@@ -441,6 +441,12 @@ unchanged paired experiment if preflight passes. See
 boundary, setup, commands, and result interpretation. Local model downloads
 and temporary CPU diagnostic bundles were removed during cleanup.
 
+The [technical guide](../docs/evaluation-and-experiments.md) explains the
+progression from CPU/device validation through task contracts, verifier audits,
+controlled experiments, reproducibility manifests, and the portable
+accelerator runner. It separates source/test evidence from the reported
+Lightning T4 preflight and the still-pending Kaggle TPU run.
+
 ## Current limits
 
 - Scenario/task-suite authoring and verifier packs belong to Stage 14.
