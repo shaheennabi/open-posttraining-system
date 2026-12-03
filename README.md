@@ -185,4 +185,3 @@ The first article in the series describes the project’s starting point: choosi
 [Building an Open Post-Training System: Starting with Qwen3-0.6B](https://shaheennabi.substack.com/p/open-post-training-system-a-jaxtpu)
 
 It is a progress report for the model-understanding and implementation stage, not a claim that the planned distributed RL system is complete.
-.
