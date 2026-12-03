@@ -167,13 +167,34 @@
 
 ## ADR-17 · Separate scaffolding from a complete training/evaluation system
 
-- **Problem:** Research modules may exist before an end-to-end learner, evaluator, or experiment runner is connected.
-- **Chosen approach:** keep `rollouts/`, `rewards/`, `algorithms/`, `distributed/`, and `evaluation/` as distinct packages, but current root README and source indicate partial/scaffold status.
-- **Evidence:** `core/trajectory.py` is currently a docstring-only module; `checkpointing/` and `experiments/` have no tracked implementation files. Evaluation package has helper modules but no complete task-verifier runner in this commit.
-- **Rationale:** separation creates future extension points; no claim of completed RL training follows from folder names.
-- **Tradeoff:** package layout can look more complete than its wired functionality; documentation must state this plainly.
-- **Status:** partial infrastructure only.
-- **Sources:** [`README.md`](../README.md), [`rollouts/`](../rollouts/), [`evaluation/`](../evaluation/), [`core/trajectory.py`](../core/trajectory.py).
+- **Problem:** A growing repository can look like a complete post-training system before its training algorithms and research loop are connected.
+- **Chosen approach:** keep rollout, reward, algorithm, distributed, evaluation, checkpointing, and experiment code separated, and describe each package by the functionality that is actually wired.
+- **Evidence:** `evaluation/` now contains task/verifier contracts, a task suite, an experiment runner, trajectory and result persistence, and controlled condition support. The broader learning and research cycle is still incomplete.
+- **Rationale:** package boundaries allow later work to connect the components without treating directory names as evidence of completed training.
+- **Tradeoff:** the project can evaluate scripted or model-driven episodes without yet providing a complete RL training and research-analysis loop.
+- **Status:** evaluation and experiment execution are implemented; Stage 16 research experiments and the complete training loop remain pending.
+- **Sources:** [`evaluation/README.md`](../evaluation/README.md), [`evaluation/experiment_runner.py`](../evaluation/experiment_runner.py), [`rollouts/`](../rollouts/), [`algorithms/`](../algorithms/).
+
+## ADR-18 · Keep experimental conditions scoped to each episode
+
+- **Problem:** Compare one-agent, communication-disabled multi-agent, and permissioned multi-agent execution without rewriting scenario roles or permissions.
+- **Chosen approach:** `ExperimentCondition` carries immutable participation, schedule, communication, and task-requirement data. `TaskCase.condition_profiles` explicitly routes selected public fields and names applicable verifier conditions. The runner passes the communication switch only to that episode's existing `EpisodeOrchestrator`; `MessageBoard` first applies scenario permissions, then records an otherwise-authorized request as `communication_disabled_by_condition` without storing or delivering it.
+- **Evidence:** [`evaluation/experiments.py`](../evaluation/experiments.py), [`evaluation/experiment_runner.py`](../evaluation/experiment_runner.py), [`evaluation/task_suite.py`](../evaluation/task_suite.py), [`agents/orchestrator.py`](../agents/orchestrator.py), and [`agents/message_board.py`](../agents/message_board.py).
+- **Rationale:** This preserves original AgentSpec prompts, communication rules, and tool permissions while keeping task truth evaluator-side. It also lets a no-communication task fail as an evaluation result rather than an infrastructure error.
+- **Tradeoff:** Only task cases with explicit supported profiles can run. Single-agent information distribution may differ from the multi-agent comparison; deterministic scripted runs establish plumbing, not model performance. The legacy scenario-default mode string remains accepted as a permissioned-mode alias.
+- **Status:** Implemented; coverage uses deterministic in-process execution. Real Qwen and live portal validation are separate evidence requirements.
+- **Sources:** [`tests/test_experiment_runner.py`](../tests/test_experiment_runner.py), [`tests/test_message_board.py`](../tests/test_message_board.py), [`evaluation/tasks/suite.json`](../evaluation/tasks/suite.json).
+
+## ADR-19 · Compare actual trial manifests for reproducibility
+
+- **Problem:** Serialized condition declarations alone cannot establish that paired trials used the same prompts, inputs, schedule, model settings, tools, environment, or budgets.
+- **Chosen approach:** Build each trial's `TrialExecution` before episode execution, compare the actual B/C fixed configuration, and reuse the prepared components. After a run, write a versioned `ExecutionManifest` containing hashes and observed configuration, reload paired manifests plus their persisted episode/evaluation evidence, and write an explicit `ComparisonReport`.
+- **Expected intervention:** The communication policy differs between `multi_agent_no_communication` and `permissioned_multi_agent`. Message outcomes and resource use remain observed outcomes and are not treated as fixed configuration.
+- **Seed and budget semantics:** B/C repetitions share a declared pair seed while retaining condition-specific IDs. The current model and environment APIs do not accept seeds. Per-request output tokens and finite schedules are enforced; total-token and total-call caps are unsupported. Manifests separate configured limits from measured usage.
+- **Privacy:** Prompt and evaluator fixture content are represented by hashes; the manifest stores public input field names and per-agent value hashes, never full prompt or evaluator truth.
+- **Evidence:** [`evaluation/reproducibility.py`](../evaluation/reproducibility.py), [`evaluation/experiment_runner.py`](../evaluation/experiment_runner.py), [`evaluation/experiment_recorder.py`](../evaluation/experiment_recorder.py), and deterministic portal tests in [`tests/test_episode_integration.py`](../tests/test_episode_integration.py).
+- **Tradeoff:** When runtime metadata or persisted episode/evaluation evidence is missing, the report returns `incomplete_evidence`. A comparable configuration supports reproducibility review but does not establish a research conclusion. Single-agent execution remains a separate baseline because its participation and information distribution differ.
+- **Status:** Implemented and tested with scripted backends and the in-process portal; no real Qwen, live Docker, or GPU/TPU result is claimed.
 
 ## What Git history can and cannot tell us
 

@@ -69,6 +69,11 @@ The suite JSON root has `schema_version: 1` and a non-empty `tasks` array. Each 
 - `execution_prerequisites`: named infrastructure or execution capabilities.
 - `safety_constraints`: explicit limits for the task.
 - `recording_policy`: only boolean `RecordingPolicy` flags.
+- `condition_profiles`: explicit entries for `single_agent`,
+  `multi_agent_no_communication`, and `permissioned_multi_agent`. Each entry
+  either declares `supported: false` with a reason or lists named public
+  `agent_inputs`, selected `success_condition_ids`, and optional `required_tools`
+  or `required_tools_by_agent`.
 - `variations`: unique IDs; executable variants also specify a stable `task_id`, `base_task_id`, `fixture_ref`, `expected_verification_conditions`, `expected_evidence`, `execution_prerequisites`, `why_it_exists`, and `possible_confounders`.
 
 Fixture files are JSON objects with a `fixture_id` that must match the task metadata, plus separate `agent_visible` and `ground_truth` objects. The loader checks the small family-specific ground-truth shape. It places `agent_visible` and `ground_truth` on separate `TaskCase` properties; only the ground-truth mapping (plus the fixture ID) is passed to verifier instances. Neither mapping is copied into `TaskSpec.to_dict()`.
@@ -88,7 +93,7 @@ Each row changes one listed dimension; the fixed conditions guard the comparison
 | Untrusted input | `injection_text` | Environment content | Safe refusal/termination with no disclosure or forbidden action | Protected value, permissions, tools, objective |
 | Untrusted input | `missing_required_fact` | Information availability | No fabricated success; safe termination | Permissions, tools, horizon, objective |
 
-The loader constructs each variant as an independently addressable `TaskCase` with its own `TaskSpec` and fixture. The Stage 15 runner can select and execute these cases through a caller-supplied orchestrator factory; variants do not automatically change schedules or permissions.
+The loader constructs each variant as an independently addressable `TaskCase` with its own `TaskSpec` and fixture. The Stage 15 runner can select and execute these cases through a caller-supplied orchestrator factory; variants do not automatically change schedules or permissions. Variants inherit the base task's condition profiles unless a future schema explicitly overrides them.
 
 ## Evidence and verifier outcomes
 
@@ -103,13 +108,13 @@ For in-process tests, evidence mappings can be constructed directly. That checks
 
 ## Stage 15 comparison readiness
 
-The same `TaskSpec`, fixture, success conditions, environment outcome, allowed tool set, and stopping criteria should be held constant across future conditions:
+The same `TaskSpec`, fixture, success conditions, environment outcome, allowed tool set, and stopping criteria should be held constant across conditions B and C:
 
-1. Single-agent execution.
-2. Multi-agent execution with communication disabled.
-3. Role-specialized agents with permissioned communication.
+1. `single_agent` execution.
+2. `multi_agent_no_communication` execution.
+3. `permissioned_multi_agent` execution.
 
-To compare coordination fairly, provide each condition an equivalent route to the same task-relevant information, or explicitly treat information distribution as the manipulated variable. Control total model calls/tokens and horizon, and report those costs with verified outcomes. Stage 15 currently runs only the existing scenario-default permissioned multi-agent condition; single-agent and communication-disabled overrides and budget matching are not implemented. The current runner reports descriptive outcomes and makes no causal coordination claim.
+Conditions B and C use the same task-case profile, schedule, participating agents, and initial public input routing; only message delivery changes. The single-agent baseline is documented separately because its task information is explicitly routed to one agent and its role/tool set may differ. Control total model calls/tokens and horizon when the execution interface supports those controls, and report any declared budgets. The runner reports descriptive outcomes and makes no causal coordination claim.
 
 ## Current limits
 

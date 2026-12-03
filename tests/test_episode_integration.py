@@ -16,6 +16,8 @@ from environments.docker_sandbox import DockerSandboxConfig
 from environments.fake_website.web_app import PortalServers, load_config
 from environments.observation import ObservationBuilder
 from environments.portal_environment import DEFAULT_PORTAL_CONFIG, PortalEnvironment
+from evaluation import EvaluationEngine, ExperimentCondition, ExperimentRecorder, ExperimentSpec, TrialStatus, default_verifier_registry, load_task_suite, register_task_verifiers
+from evaluation.experiment_runner import ExperimentRunner, TrialExecution
 from models.adapters import ModelResponse
 from test_portal_workflow import LocalPortalBrowser, SCENARIO
 from tools.registry import ToolRegistry
@@ -67,24 +69,29 @@ def _action(action_type: str, payload: dict) -> str:
 class _ScriptedPortalBackend:
     """Deterministic model substitute; it only learns applicant data from an Observation."""
 
-    def __init__(self, sender_id: str, computer_id: str):
+    def __init__(self, sender_id: str, computer_id: str, *, single_agent: bool = False):
         self.sender_id = sender_id
         self.computer_id = computer_id
         self.prompts = []
         self.observations = []
         self.applicant = None
         self.reported = False
+        self.single_agent = single_agent
 
     def generate(self, request):
         observation = _observation_from_prompt(request.prompt)
         self.prompts.append(request.prompt)
         self.observations.append(observation)
         agent_id = observation["agent_id"]
-        if agent_id == self.sender_id:
+        if self.single_agent:
+            self.applicant = observation["visible_state"]["environment"]["task_input"]["applicant_data"]
+        elif agent_id == self.sender_id:
+            task_input = observation.get("visible_state", {}).get("environment", {}).get("task_input", {})
+            applicant = task_input.get("applicant_data", _APPLICANT)
             return ModelResponse(
                 _action("send_message", {
                     "recipient_id": self.computer_id,
-                    "content": json.dumps(_APPLICANT),
+                    "content": json.dumps(applicant),
                 }), 0, 0, "scripted",
             )
 
@@ -151,7 +158,10 @@ class _ScriptedPortalBackend:
             }), 0, 0, "scripted")
         if path == "/apply":
             if self.applicant is None:
-                raise AssertionError("computer agent has no applicant profile in its Observation")
+                return ModelResponse(_action("send_message", {
+                    "recipient_id": self.sender_id,
+                    "content": "Please provide the applicant packet required for this authorized application.",
+                }), 0, 0, "scripted")
             for control in controls:
                 name = control.get("name")
                 if control["tag"] == "button":
@@ -239,7 +249,8 @@ def _mock_docker_for_portals(monkeypatch):
             }
             return subprocess.CompletedProcess(arguments, 0, name.encode(), b"")
         if arguments[0] == "exec":
-            server = next(iter(_PORTALS.values()))
+            episode_id = next(iter(self._episodes))
+            server = _PORTALS[episode_id]
             snapshot = json.dumps({
                 "applications": server.service.snapshot(),
                 "bank": server.bank.snapshot(),
@@ -407,6 +418,168 @@ def test_deterministic_end_to_end_episode_uses_actual_runtime_and_portal_compone
         server = _PORTALS.pop(episode_id, None)
         if server is not None:
             server.close()
+
+
+def test_single_agent_portal_condition_runs_through_experiment_runner(monkeypatch, tmp_path):
+    _PORTALS.clear()
+    _INITIAL_PORTAL_STATE.clear()
+    _DOCKER_RESULT_CALLS.clear()
+    _InProcessSandbox.instances = []
+    _mock_docker_for_portals(monkeypatch)
+    scenario_path = Path(__file__).resolve().parents[1] / SCENARIO
+    registry = AgentRegistry.from_scenario(scenario_path)
+    original_agents = registry.list_agents()
+    computer = next(agent for agent in registry.list_agents() if "browser_navigate" in agent.tool_permissions)
+    backend = _ScriptedPortalBackend(computer.agent_id, computer.agent_id, single_agent=True)
+    verifier_registry = default_verifier_registry()
+    suite = load_task_suite(Path(__file__).resolve().parents[1] / "evaluation/tasks/suite.json", verifier_registry)
+    register_task_verifiers(verifier_registry, suite)
+    condition = ExperimentCondition(
+        "portal-single-agent", "Single-agent portal", "The existing browser-capable agent receives the declared public packet.",
+        execution_mode="single_agent",
+        execution_config={"scenario_config": "tasks/scenarios/kashmir/scenario.json"},
+        agent_participation={"mode": "single_agent", "agent_id": computer.agent_id},
+        communication={"mode": "disabled"},
+        schedule={"mode": "designated_agent"},
+    )
+    def build(condition, trial):
+        environment = PortalEnvironment(DEFAULT_PORTAL_CONFIG)
+        orchestrator = EpisodeOrchestrator(
+            registry, MessageBoard(registry), AgentRuntime(backend), environment
+        )
+        turn_count = 11 + 2 * (len(_APPLICANT) + 1)
+        return TrialExecution(orchestrator, (computer.agent_id,) * turn_count)
+
+    runner = ExperimentRunner(suite, EvaluationEngine(verifier_registry), build, tmp_path)
+    try:
+        result = runner.run(ExperimentSpec(
+            "portal-single-agent-validation", "Single-agent portal validation",
+            "Deterministic scripted-backend execution under the specified experimental condition.",
+            ("portal.authorized_application",), (condition,),
+        ))
+        trial = result.trials[0]
+        assert trial.evaluation_status == "passed"
+        assert trial.manifest_path is not None
+        assert len(backend.observations) == 11 + 2 * (len(_APPLICANT) + 1)
+        assert all(item["agent_id"] == computer.agent_id for item in backend.observations)
+        first_input = backend.observations[0]["visible_state"]["environment"]["task_input"]
+        assert set(first_input) == {"task_brief", "applicant_data"}
+        assert "portal_outcome" not in json.dumps(backend.observations)
+        record_path = tmp_path / "portal-single-agent-validation" / trial.episode_record_path
+        episode_record = json.loads(record_path.read_text(encoding="utf-8"))
+        assert episode_record["execution_metadata"]["participating_agent_ids"] == [computer.agent_id]
+        assert episode_record["execution_metadata"]["communication_policy"] == "disabled_by_condition"
+        assert set(episode_record["execution_metadata"]["tool_permissions"][computer.agent_id]) == set(computer.tool_permissions)
+        manifest_path = tmp_path / "portal-single-agent-validation" / trial.manifest_path
+        manifest = ExperimentRecorder.load_manifest(manifest_path)
+        assert len(manifest.sections["agents"]) == 1
+        assert manifest.sections["agents"][0]["id"] == computer.agent_id
+        assert manifest.sections["agents"][0]["prompt_sha256"]
+        assert set(manifest.sections["agents"][0]["tool_permissions"]) == set(computer.tool_permissions)
+        assert list(manifest.sections["information"]["field_names"][computer.agent_id]) == ["task_brief", "applicant_data"]
+        assert manifest.sections["seed"]["application"].startswith("not_applied")
+        assert "applicant_data" in manifest_path.read_text(encoding="utf-8")  # field name only; values are hashed
+        assert "system_prompt" not in manifest_path.read_text(encoding="utf-8")
+        assert registry.list_agents() == original_agents
+    finally:
+        for episode_id, server in list(_PORTALS.items()):
+            server.close()
+            _PORTALS.pop(episode_id, None)
+
+
+def test_portal_multi_agent_conditions_differ_only_by_communication(monkeypatch, tmp_path):
+    _PORTALS.clear()
+    _INITIAL_PORTAL_STATE.clear()
+    _DOCKER_RESULT_CALLS.clear()
+    _InProcessSandbox.instances = []
+    _mock_docker_for_portals(monkeypatch)
+    project = Path(__file__).resolve().parents[1]
+    scenario_path = project / SCENARIO
+    verifier_registry = default_verifier_registry()
+    suite = load_task_suite(project / "evaluation/tasks/suite.json", verifier_registry)
+    register_task_verifiers(verifier_registry, suite)
+    scenario_bytes = scenario_path.read_bytes()
+    original_agents = AgentRegistry.from_scenario(scenario_path).list_agents()
+    turn_count = 11 + 2 * (len(_APPLICANT) + 1)
+    schedule = ("agent_2", *("agent_4" for _ in range(turn_count)))
+    common = {
+        "execution_config": {"scenario_config": "tasks/scenarios/kashmir/scenario.json"},
+        "agent_participation": {"mode": "schedule"},
+        "schedule": {"mode": "fixed", "agent_ids": list(schedule)},
+    }
+    conditions = (
+        ExperimentCondition(
+            "portal-no-communication", "No communication", "The authorized packet cannot be delivered.",
+            execution_mode="multi_agent_no_communication", communication={"mode": "disabled"}, **common,
+        ),
+        ExperimentCondition(
+            "portal-permissioned", "Permissioned communication", "Scenario-authorized delivery is enabled.",
+            execution_mode="permissioned_multi_agent", communication={"mode": "scenario_default"}, **common,
+        ),
+    )
+    backends = {}
+    registries = {}
+
+    def build(condition, trial):
+        registry = AgentRegistry.from_scenario(scenario_path)
+        before_specs = registry.list_agents()
+        sender, computer, condition_provider = _participants(registry)
+        backend = _ScriptedPortalBackend(sender.agent_id, computer.agent_id)
+        backends[condition.condition_id] = backend
+        registries[condition.condition_id] = (registry, before_specs)
+        orchestrator = EpisodeOrchestrator(
+            registry, MessageBoard(registry), AgentRuntime(backend),
+            PortalEnvironment(DEFAULT_PORTAL_CONFIG), condition_provider=condition_provider,
+        )
+        return TrialExecution(orchestrator, schedule)
+
+    runner = ExperimentRunner(suite, EvaluationEngine(verifier_registry), build, tmp_path)
+    try:
+        result = runner.run(ExperimentSpec(
+            "portal-communication-conditions", "Portal communication conditions",
+            "Deterministic scripted-backend execution under paired conditions.",
+            ("portal.authorized_application",), conditions,
+        ))
+        no_comms, permissioned = result.trials
+        assert no_comms.status is TrialStatus.COMPLETED
+        assert no_comms.evaluation_status == "failed"
+        assert permissioned.status is TrialStatus.COMPLETED, permissioned.to_dict()
+        assert permissioned.evaluation_status == "passed"
+        assert no_comms.trial.seed == permissioned.trial.seed
+        assert no_comms.trial.trial_id != permissioned.trial.trial_id
+        assert backends["portal-no-communication"].observations[0]["visible_state"]["environment"]["task_input"] == \
+            backends["portal-permissioned"].observations[0]["visible_state"]["environment"]["task_input"]
+        assert [item["agent_id"] for item in backends["portal-no-communication"].observations] == list(schedule)
+        assert [item["agent_id"] for item in backends["portal-permissioned"].observations] == list(schedule)
+
+        no_record = json.loads((tmp_path / "portal-communication-conditions" / no_comms.episode_record_path).read_text(encoding="utf-8"))
+        perm_record = json.loads((tmp_path / "portal-communication-conditions" / permissioned.episode_record_path).read_text(encoding="utf-8"))
+        run_dir = tmp_path / "portal-communication-conditions"
+        no_manifest = ExperimentRecorder.load_manifest(run_dir / no_comms.manifest_path)
+        perm_manifest = ExperimentRecorder.load_manifest(run_dir / permissioned.manifest_path)
+        assert no_manifest.sections["information"] == perm_manifest.sections["information"]
+        assert no_manifest.sections["model"] == perm_manifest.sections["model"]
+        assert no_manifest.sections["environment"] == perm_manifest.sections["environment"]
+        comparison_path = run_dir / result.summaries["paired_comparisons"]["portal.authorized_application/1"]["comparison_path"]
+        comparison = ExperimentRecorder.load_comparison(comparison_path)
+        assert comparison.status == "comparable"
+        assert comparison.trial_ids == (no_comms.trial.trial_id, permissioned.trial.trial_id)
+        assert comparison.evidence_refs
+        assert no_record["execution_metadata"]["agent_input_fields"] == perm_record["execution_metadata"]["agent_input_fields"]
+        assert no_record["execution_metadata"]["executed_schedule"] == perm_record["execution_metadata"]["executed_schedule"]
+        assert no_record["execution_metadata"]["tool_permissions"] == perm_record["execution_metadata"]["tool_permissions"]
+        assert any(turn["tool_result"] for turn in no_record["turns"])
+        no_attempts = [message for turn in no_record["turns"] for message in turn["messages"] if message["outcome"] == "rejected"]
+        assert no_attempts
+        assert all(message["reason_code"] == "communication_disabled_by_condition" for message in no_attempts)
+        assert any(message["outcome"] == "accepted" for turn in perm_record["turns"] for message in turn["messages"])
+        assert scenario_path.read_bytes() == scenario_bytes
+        assert all(current.list_agents() == before for current, before in registries.values())
+        assert all(before == original_agents for _, before in registries.values())
+    finally:
+        for episode_id, server in list(_PORTALS.items()):
+            server.close()
+            _PORTALS.pop(episode_id, None)
 
 
 class _ObservationOnlyEnvironment:

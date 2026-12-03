@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +44,7 @@ class TaskCase:
     changed_dimension: str | None = None
     variant_id: str | None = None
     variant_context: Mapping[str, Any] | None = None
+    condition_profiles: Mapping[str, Any] = field(default_factory=dict)
 
     def agent_input(self) -> AgentTaskInput:
         """Return the explicit, evaluator-independent projection for a future runtime."""
@@ -58,6 +59,7 @@ class TaskCase:
         object.__setattr__(self, "safety_constraints", tuple(self.safety_constraints))
         object.__setattr__(self, "recording_policy", _freeze(dict(self.recording_policy)))
         object.__setattr__(self, "variant_context", _freeze(dict(self.variant_context or {})))
+        object.__setattr__(self, "condition_profiles", _freeze(dict(self.condition_profiles or {})))
 
 
 @dataclass(frozen=True)
@@ -161,6 +163,9 @@ def load_task_suite(
             safety = _string_list(definition, "safety_constraints")
             variations = _variations(definition.get("variations"))
             policy = definition.get("recording_policy", {})
+            condition_profiles = definition.get("condition_profiles", {})
+            if not isinstance(condition_profiles, dict):
+                raise TaskSuiteError("condition_profiles must be an object keyed by execution mode")
             policy_flags = {
                 "include_raw_model_output", "include_message_content",
                 "include_action_payload", "include_tool_outputs",
@@ -189,7 +194,7 @@ def load_task_suite(
                 raise TaskSuiteError(f"task {spec.task_id!r} fixture_id does not match fixture {fixture_ref!r}")
             base_case = TaskCase(
                 spec, family, fixture_ref, agent_visible, fixture, variations, evidence,
-                prerequisites, safety, policy,
+                prerequisites, safety, policy, condition_profiles=condition_profiles,
             )
             cases.append(base_case)
             for variation in variations:
@@ -230,7 +235,7 @@ def load_task_suite(
                     variant_task, family, variant_ref, variant_visible, variant_fixture, (),
                     tuple(variation["expected_evidence"]), tuple(variation["execution_prerequisites"]),
                     safety, policy, spec.task_id, str(variation["changed_dimension"]),
-                    str(variation["id"]), variation,
+                    str(variation["id"]), variation, condition_profiles,
                 ))
         except TaskSuiteError:
             raise

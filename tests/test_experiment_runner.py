@@ -22,10 +22,10 @@ from evaluation import (
     register_task_verifiers,
 )
 from evaluation.experiment_recorder import ExperimentRecorder
-from evaluation.experiment_runner import ExperimentRunner, TrialExecution, _summaries
+from evaluation.experiment_runner import ExperimentRunner, TrialExecution, _summaries, _trial_spec
 from evaluation.experiments import ExperimentResult, TrialResult, TrialSpec
 from environments.observation import ObservationBuilder
-from models.adapters import ModelResponse
+from models.adapters import GenerationConfig, ModelResponse
 from tools.registry import ToolRegistry
 
 
@@ -144,6 +144,7 @@ def test_deterministic_handoff_runs_through_real_execution_and_reload(tmp_path):
     trial = result.trials[0]
     assert trial.status is TrialStatus.COMPLETED
     assert trial.evaluation_status == "passed"
+    assert trial.manifest_path is not None
     assert trial.metrics
     assert [item["agent_id"] for item in backends[0].observations] == ["agent_1", "agent_2"]
     assert "task_input" in backends[0].observations[0]["visible_state"]["environment"]
@@ -159,6 +160,15 @@ def test_deterministic_handoff_runs_through_real_execution_and_reload(tmp_path):
     evaluation_path = run_dir / trial.evaluation_result_path
     saved_evaluation = ExperimentRecorder.load_evaluation(evaluation_path)
     assert saved_evaluation.status.value == "passed"
+    manifest_path = run_dir / trial.manifest_path
+    manifest_text = manifest_path.read_text(encoding="utf-8")
+    manifest = ExperimentRecorder.load_manifest(manifest_path)
+    assert manifest.sections["seed"]["application"].startswith("not_applied")
+    assert manifest.sections["budgets"]["usage"]["model_request_count"] == 2
+    assert manifest.sections["budgets"]["usage"]["input_tokens"]["value"] == 2
+    assert manifest.sections["budgets"]["unsupported"]
+    assert "system_prompt" not in manifest_text
+    assert "expected_message" not in manifest_text
 
     recorder = runner.recorder
     reloaded_result = recorder.load_result(run_dir / "experiment_result.json")
@@ -246,16 +256,125 @@ def test_spec_rejects_unsupported_condition_and_unknown_task_before_writing(tmp_
         execution_mode="single_agent",
         agent_participation={"mode": "single_agent"},
         communication={"mode": "disabled"},
+        execution_config={"scenario_config": "tasks/scenarios/kashmir/scenario.json"},
     )
     spec = ExperimentSpec("unsupported", "Unsupported", "Must fail validation.",
                           ("handoff.long_horizon",), (unsupported,))
-    with pytest.raises(ValueError, match="unsupported execution condition"):
+    with pytest.raises(ValueError, match="requires a second agent"):
         runner.run(spec)
     assert not (tmp_path / "unsupported").exists()
     unknown = ExperimentSpec("unknown-task", "Unknown", "Must fail validation.",
                              ("not.a.task",), (_condition(),))
     with pytest.raises(ValueError, match="unknown task"):
         runner.run(unknown)
+
+
+def test_no_communication_condition_records_intervention_without_delivery(tmp_path):
+    suite, engine = _suite_and_engine()
+    scenario = ROOT / "tasks/scenarios/kashmir/scenario.json"
+    original = scenario.read_bytes()
+    condition = ExperimentCondition(
+        "no-comms", "No communication", "Same schedule and information; delivery disabled.",
+        execution_mode="multi_agent_no_communication",
+        execution_config={"scenario_config": "tasks/scenarios/kashmir/scenario.json"},
+        agent_participation={"mode": "schedule"},
+        communication={"mode": "disabled"},
+    )
+    backends = []
+
+    def build(condition, trial):
+        registry = AgentRegistry.from_scenario(scenario)
+        backend = _HandoffBackend()
+        backends.append(backend)
+        return TrialExecution(
+            EpisodeOrchestrator(registry, MessageBoard(registry), AgentRuntime(backend), _InProcessEnvironment()),
+            ("agent_1", "agent_2"),
+        )
+
+    result = ExperimentRunner(suite, engine, build, tmp_path).run(ExperimentSpec(
+        "handoff-no-comms", "No communication", "Measure the blocked handoff.",
+        ("handoff.long_horizon",), (condition,),
+    ))
+    trial = result.trials[0]
+    assert trial.status is TrialStatus.COMPLETED
+    assert trial.evaluation_status == "failed"
+    assert [item["agent_id"] for item in backends[0].observations] == ["agent_1", "agent_2"]
+    episode = json.loads((tmp_path / "handoff-no-comms" / trial.episode_record_path).read_text(encoding="utf-8"))
+    assert episode["execution_metadata"]["communication_policy"] == "disabled_by_condition"
+    assert episode["execution_metadata"]["executed_schedule"] == ["agent_1", "agent_2"]
+    attempted = [message for turn in episode["turns"] for message in turn["messages"]]
+    assert len(attempted) == 2
+    assert all(item["reason_code"] == "communication_disabled_by_condition" for item in attempted)
+    assert all(item["message_id"] for item in attempted)
+    assert all(item["outcome"] == "rejected" for item in attempted)
+    assert scenario.read_bytes() == original
+
+
+def test_paired_multi_agent_conditions_require_identical_fixed_schedules(tmp_path):
+    suite, engine = _suite_and_engine()
+    runner = _runner(tmp_path, suite, engine, [])
+    schedule = {"mode": "fixed", "agent_ids": ["agent_1", "agent_2"]}
+    participation = {"mode": "schedule"}
+    shared = {"scenario_config": "tasks/scenarios/kashmir/scenario.json"}
+    no_comms = ExperimentCondition(
+        "no-comms", "No communication", "Delivery disabled.",
+        execution_mode="multi_agent_no_communication", execution_config=shared,
+        agent_participation=participation, communication={"mode": "disabled"}, schedule=schedule,
+    )
+    permissioned = ExperimentCondition(
+        "control", "Permissioned", "Scenario permissions apply.",
+        execution_mode="permissioned_multi_agent", execution_config=shared,
+        agent_participation=participation, communication={"mode": "scenario_default"}, schedule=schedule,
+    )
+    spec = ExperimentSpec("paired-conditions", "Paired conditions", "Hold schedule and inputs fixed.",
+                          ("handoff.long_horizon",), (no_comms, permissioned))
+    assert runner.validate(spec)
+
+    mismatched = replace(permissioned, schedule={"mode": "fixed", "agent_ids": ["agent_1", "agent_2", "agent_1"]})
+    invalid = replace(spec, conditions=(no_comms, mismatched))
+    with pytest.raises(ValueError, match="same schedule"):
+        runner.validate(invalid)
+    changed_backend = replace(permissioned, execution_config={
+        "scenario_config": "tasks/scenarios/kashmir/scenario.json", "backend": "different",
+    })
+    with pytest.raises(ValueError, match="same execution configuration"):
+        runner.validate(replace(spec, conditions=(no_comms, changed_backend)))
+
+
+def test_single_agent_cannot_borrow_browser_tools_or_use_an_unknown_agent(tmp_path):
+    from evaluation.task_suite import TaskSuite
+
+    suite, engine = _suite_and_engine()
+    portal = suite.get("portal.authorized_application")
+    profiles = dict(portal.condition_profiles)
+    single = dict(profiles["single_agent"])
+    single["agent_inputs"] = {"agent_2": ["task_brief", "applicant_data"]}
+    profiles["single_agent"] = single
+    suite = replace(suite, cases=tuple(
+        replace(case, condition_profiles=profiles) if case.task.task_id == portal.task.task_id else case
+        for case in suite.cases
+    ))
+    runner = _runner(tmp_path, suite, engine, [])
+    common = {
+        "execution_mode": "single_agent",
+        "execution_config": {"scenario_config": "tasks/scenarios/kashmir/scenario.json"},
+        "communication": {"mode": "disabled"},
+        "schedule": {"mode": "designated_agent"},
+    }
+    without_tools = ExperimentCondition(
+        "no-browser", "No browser", "Must not grant browser tools.",
+        agent_participation={"mode": "single_agent", "agent_id": "agent_2"}, **common,
+    )
+    spec = ExperimentSpec("no-browser", "No browser", "Reject missing capability.",
+                          ("portal.authorized_application",), (without_tools,))
+    with pytest.raises(ValueError, match="lacks required task tools"):
+        runner.validate(spec)
+
+    unknown = replace(without_tools, condition_id="unknown", agent_participation={
+        "mode": "single_agent", "agent_id": "does-not-exist",
+    })
+    with pytest.raises(ValueError, match="unknown designated agent"):
+        runner.validate(replace(spec, experiment_id="unknown-agent", conditions=(unknown,)))
 
 
 def test_completed_episode_can_have_a_failed_task_verdict(tmp_path):
@@ -270,6 +389,58 @@ def test_completed_episode_can_have_a_failed_task_verdict(tmp_path):
     assert summary["passed"] == 0
     assert summary["failed_task"] == 1
     assert summary["evaluable_denominator"] == 1
+
+
+def test_actual_paired_generation_mismatch_is_rejected_before_any_episode(tmp_path):
+    suite, engine = _suite_and_engine()
+    common = {
+        "execution_config": {"scenario_config": "tasks/scenarios/kashmir/scenario.json"},
+        "agent_participation": {"mode": "schedule"},
+        "schedule": {"mode": "fixed", "agent_ids": ["agent_1", "agent_2"]},
+    }
+    no_comms = ExperimentCondition("no-comms", "No communication", "Blocked delivery.",
+        execution_mode="multi_agent_no_communication", communication={"mode": "disabled"}, **common)
+    permissioned = ExperimentCondition("permissioned", "Permissioned", "Authorized delivery.",
+        execution_mode="permissioned_multi_agent", communication={"mode": "scenario_default"}, **common)
+    factory_calls = []
+
+    def build(condition, trial):
+        factory_calls.append(condition.condition_id)
+        registry = AgentRegistry.from_scenario(ROOT / "tasks/scenarios/kashmir/scenario.json")
+        tokens = 64 if condition.condition_id == "no-comms" else 128
+        runtime = AgentRuntime(_HandoffBackend(), generation=GenerationConfig(max_new_tokens=tokens))
+        return TrialExecution(EpisodeOrchestrator(registry, MessageBoard(registry), runtime,
+            _InProcessEnvironment()), ("agent_1", "agent_2"))
+
+    runner = ExperimentRunner(suite, engine, build, tmp_path)
+    spec = ExperimentSpec("preflight-mismatch", "Paired preflight", "Must reject mismatched actual settings.",
+        ("handoff.long_horizon",), (no_comms, permissioned))
+    with pytest.raises(ValueError, match="actual paired execution configuration differs"):
+        runner.run(spec)
+    assert factory_calls == ["no-comms", "permissioned"]
+    assert not (tmp_path / spec.experiment_id).exists()
+
+
+def test_paired_conditions_share_seed_and_keep_unique_trial_and_episode_ids():
+    suite, engine = _suite_and_engine()
+    common = {
+        "execution_config": {"scenario_config": "tasks/scenarios/kashmir/scenario.json"},
+        "agent_participation": {"mode": "schedule"},
+        "schedule": {"mode": "fixed", "agent_ids": ["agent_1", "agent_2"]},
+    }
+    conditions = (
+        ExperimentCondition("no-comms", "No communication", "Blocked delivery.",
+            execution_mode="multi_agent_no_communication", communication={"mode": "disabled"}, **common),
+        ExperimentCondition("permissioned", "Permissioned", "Authorized delivery.",
+            execution_mode="permissioned_multi_agent", communication={"mode": "scenario_default"}, **common),
+    )
+    spec = ExperimentSpec("paired-seeds", "Paired seeds", "Stable paired seed with unique records.",
+        ("handoff.long_horizon",), conditions, base_seed=71)
+    case = suite.get("handoff.long_horizon")
+    left, right = (_trial_spec(spec, condition, case, 1) for condition in conditions)
+    assert left.seed == right.seed
+    assert left.trial_id != right.trial_id
+    assert left.episode_id != right.episode_id
 
 
 def test_infrastructure_prerequisite_is_recorded_as_blocked(tmp_path):
@@ -334,7 +505,7 @@ def test_cli_runs_the_checked_in_scripted_example_and_prints_summary(tmp_path, c
     [
         (lambda data: {**data, "repetitions": 0}, "positive integer"),
         (lambda data: {**data, "task_case_ids": ["unknown.task"]}, "unknown task"),
-        (lambda data: {**data, "conditions": [{**data["conditions"][0], "execution_mode": "single_agent"}]},
+        (lambda data: {**data, "conditions": [{**data["conditions"][0], "execution_mode": "invalid_mode"}]},
          "unsupported execution condition"),
     ],
 )

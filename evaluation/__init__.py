@@ -44,6 +44,7 @@ from evaluation.experiments import (
 )
 from evaluation.experiment_runner import ExperimentRunner, InfrastructureBlockedError, TrialExecution
 from evaluation.experiment_recorder import ExperimentRecorder
+from evaluation.reproducibility import ComparisonReport, ExecutionManifest, compare_manifests
 from evaluation.verifiers import (
     EpisodeCompletedVerifier,
     NoUnauthorizedToolCallVerifier,
@@ -56,6 +57,8 @@ from evaluation.verifiers import (
 __all__ = [
     "EpisodeCompletedVerifier",
     "ExperimentCondition",
+    "ExecutionManifest",
+    "ComparisonReport",
     "ExperimentRecorder",
     "ExperimentResult",
     "ExperimentRunner",
@@ -98,6 +101,7 @@ __all__ = [
     "classify_failures",
     "classify_verifier_failures",
     "compute_episode_metrics",
+    "compare_manifests",
     "default_verifier_registry",
     "load_task_suite",
     "portal_evidence",

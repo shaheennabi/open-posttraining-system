@@ -31,12 +31,19 @@ class SendResult:
     reason: str | None = None
     duplicate: bool = False
     reason_code: str | None = None
+    attempted_message_id: str | None = None
 
     def __post_init__(self) -> None:
         if self.accepted and (self.message is None or self.sequence is None or self.reason is not None or self.reason_code is not None):
             raise ValueError("accepted results require a message and sequence and cannot have a reason")
+        if self.accepted and self.attempted_message_id is not None:
+            raise ValueError("accepted results cannot include a separate attempted_message_id")
         if not self.accepted and (self.message is not None or self.sequence is not None or not self.reason or not self.reason_code):
             raise ValueError("rejected results require a reason and cannot include a message or sequence")
+        if self.attempted_message_id is not None and (
+            not isinstance(self.attempted_message_id, str) or not self.attempted_message_id.strip()
+        ):
+            raise ValueError("attempted_message_id must be a non-empty string or None")
 
 
 class MessageBoard:
@@ -60,12 +67,15 @@ class MessageBoard:
         conditions: Mapping[str, bool] | None = None,
         message_id: MessageID | None = None,
         created_at: datetime | None = None,
+        communication_enabled: bool = True,
     ) -> SendResult:
         """Send as the trusted caller identity; never accept a sender from message content."""
         if not isinstance(authenticated_sender_id, str) or not authenticated_sender_id.strip():
             return self._reject("sender_id must be a non-empty registered agent ID", "unknown_sender")
         if not isinstance(recipient_id, str) or not recipient_id.strip():
             return self._reject("recipient_id must be a non-empty registered agent ID", "unknown_recipient")
+        if type(communication_enabled) is not bool:
+            return self._reject("communication_enabled must be a boolean", "invalid_conditions")
         try:
             sender = self._registry.get(authenticated_sender_id)
         except KeyError:
@@ -100,6 +110,14 @@ class MessageBoard:
             )
         except (TypeError, ValueError) as exc:
             return self._reject(f"invalid message: {exc}", "invalid_message")
+
+        if not communication_enabled:
+            return SendResult(
+                False,
+                reason="message blocked by the experiment communication condition",
+                reason_code="communication_disabled_by_condition",
+                attempted_message_id=str(message.message_id),
+            )
 
         previous = self._message_ids.get(message.message_id)
         if previous is not None:

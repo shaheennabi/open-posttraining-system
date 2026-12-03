@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from threading import RLock
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,7 @@ class Qwen3Backend:
         selection: DeviceSelection | None = None,
         use_chat_template: bool = True,
         enable_thinking: bool = False,
+        config_path: str | Path | None = None,
     ) -> None:
         if not callable(model):
             raise TypeError("model must be the callable returned by models.policy.load_model")
@@ -43,6 +45,7 @@ class Qwen3Backend:
         self._selection = selection or resolve_device("auto")
         self._use_chat_template = use_chat_template
         self._enable_thinking = enable_thinking
+        self._config_path = Path(config_path).resolve() if config_path is not None else None
 
     @property
     def observability_metadata(self) -> dict[str, str]:
@@ -51,6 +54,24 @@ class Qwen3Backend:
             "backend": type(self).__name__,
             "model_name": MODEL_NAME,
             "device": f"{self._selection.platform}:{self._selection.device.id}",
+        }
+
+    @property
+    def configuration_metadata(self) -> dict[str, Any]:
+        config_path = self._config_path
+        config_hash = hashlib.sha256(config_path.read_bytes()).hexdigest() if config_path is not None else None
+        configuration = None
+        if config_path is not None:
+            with config_path.open("r", encoding="utf-8") as source:
+                configuration = json.load(source)
+        return {
+            **self.observability_metadata,
+            "configuration_ref": str(config_path) if config_path is not None else None,
+            "configuration_sha256": config_hash,
+            "configuration": configuration,
+            "decoding": "greedy",
+            "use_chat_template": self._use_chat_template,
+            "enable_thinking": self._enable_thinking,
         }
 
     @classmethod
@@ -110,6 +131,7 @@ class Qwen3Backend:
             selection=selection,
             use_chat_template=config.get("use_chat_template", True),
             enable_thinking=config.get("enable_thinking", False),
+            config_path=path,
         )
 
     def generate(self, request: ModelRequest) -> ModelResponse:

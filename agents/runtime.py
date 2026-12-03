@@ -53,6 +53,28 @@ class AgentRuntime:
         self._tool_registry = tool_registry
         self.last_model_call: ModelCallRecord | None = None
 
+    @property
+    def generation_config(self) -> GenerationConfig:
+        return self._generation
+
+    @property
+    def device_backend(self) -> str:
+        return self._device_backend
+
+    @property
+    def backend_metadata(self) -> dict[str, Any]:
+        value = getattr(self._backend, "observability_metadata", None)
+        if callable(value):
+            value = value()
+        return dict(value) if isinstance(value, Mapping) else {"backend": type(self._backend).__name__}
+
+    @property
+    def backend_configuration(self) -> dict[str, Any] | None:
+        value = getattr(self._backend, "configuration_metadata", None)
+        if callable(value):
+            value = value()
+        return dict(value) if isinstance(value, Mapping) else None
+
     def run_turn(
         self,
         agent: AgentSpec,

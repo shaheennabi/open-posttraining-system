@@ -161,18 +161,51 @@ The model response is not responsible for evaluation. The evaluation package con
 components. It delegates inference, parsing, messages, environment state,
 verification, and metric calculation to those existing layers.
 
-The only supported condition is `scenario_default_permissioned_multi_agent`.
-It uses the registered scenario identities, prompts, and communication
-permissions. Single-agent and communication-disabled conditions are rejected
-because current registry and orchestrator APIs do not implement them.
+Three explicit modes are supported: `single_agent`,
+`multi_agent_no_communication`, and `permissioned_multi_agent`. The previous
+`scenario_default_permissioned_multi_agent` spelling remains a serialized
+compatibility alias for the permissioned control.
+
+Every selected `TaskCase` must declare a `condition_profiles` entry for the
+chosen mode. A profile states whether the combination is supported, which
+named `agent_visible` fields are routed to which agents, which verifier
+condition IDs apply, and any required tools (globally or by agent). Unsupported combinations carry a
+reason and fail validation before the runner creates an experiment directory.
+Fixture truth is never eligible for routing.
+
+`single_agent` requires `agent_participation: {"mode": "single_agent",
+"agent_id": "..."}`, `schedule: {"mode": "designated_agent"}`, and
+`communication: {"mode": "disabled"}`. The factory still builds the normal
+orchestrator, and its returned schedule is checked to contain only that agent.
+The runner checks the selected agent's original tools against the task profile;
+it never grants tools. Its information distribution can differ from the
+multi-agent conditions and the task must document that difference.
+
+`multi_agent_no_communication` uses the same scenario registry, tools,
+condition-profile input routes, and factory schedule as the permissioned
+control. The runner passes a per-episode flag to `EpisodeOrchestrator`; the
+MessageBoard first evaluates the original sender permission, then returns
+`communication_disabled_by_condition` for a request that would otherwise be
+permitted. Such attempts are recorded with their ID, step, sender and intended
+recipient but are never stored or delivered. A request denied by the scenario
+remains `permission_denied`. Tool dispatch is unaffected.
+
+`permissioned_multi_agent` uses normal MessageBoard delivery and the scenario's
+original conditional permissions. To compare it with no-communication, declare
+the same fixed schedule, participation, task profile, agent inputs, backend,
+and budgets; only
+the communication setting should differ. The runner records actual schedule,
+participating IDs, routed field names and hashes, tool permissions, scenario
+and prompt hashes, condition overrides, backend config reference, and declared
+token/turn budgets. Prompt text and evaluator truth are not recorded.
 
 ### Contracts and statuses
 
 - `ExperimentSpec`: versioned experiment ID, task case IDs, conditions,
   repetitions, base seed, execution metadata, recording policy, and error policy.
-- `ExperimentCondition`: execution mode plus condition-scoped execution,
-  participation, and communication configuration. Participation and
-  communication must currently be `{"mode": "scenario_default"}`.
+- `ExperimentCondition`: execution mode plus immutable execution,
+  participation, communication, schedule, task-requirement configuration, and
+  an optional `seed_group` for paired seed derivation.
 - `TrialSpec`: stable trial/episode IDs, condition, task, repetition index,
   derived seed, and execution configuration.
 - `TrialResult`: trial status, evaluation status, available metrics, failure
@@ -188,8 +221,12 @@ a verdict; uncaught runner errors use `error`.
 ### Programmatic use
 
 The caller supplies a factory that builds a fresh orchestrator and finite
-schedule per trial. This keeps model and environment construction visible and
-allows deterministic in-process testing without GPU or Docker:
+schedule per trial. The runner prepares all executions before starting the
+first episode, checks actual paired configurations, and reuses each prepared
+execution for its single trial. Factories should construct side-effect-free
+components and leave episode startup to the orchestrator. This keeps model and
+environment construction visible and allows deterministic in-process testing
+without GPU or Docker:
 
 ```python
 def build_execution(condition, trial) -> TrialExecution:
@@ -211,22 +248,112 @@ result = runner.run(spec)
 ```
 
 The execution factory receives only the condition and public `TrialSpec`, never
-the evaluator's `TaskCase`. The projected `AgentTaskInput` is visible to its
-source agent only, under
-`Observation.visible_state.environment.task_input`. The source agent ID comes
-from `agent_visible.source_agent_id`; other task families can set
-`condition.execution_config.task_input_agent_id`. The `TaskCase`, fixture
-reference, ground truth, and evaluator fixture are not given to the execution
-factory, runtime, observation, or model prompt. Task verifiers receive their
-fixtures only through evaluator-side suite registration.
+the evaluator's `TaskCase`. The runner filters the approved `agent_visible`
+projection using the selected condition profile and exposes each routed subset
+under `Observation.visible_state.environment.task_input`. The `TaskCase`,
+fixture reference, ground truth, and evaluator fixture are not given to the
+factory, runtime, observation, or model prompt. Task verifiers receive fixture
+data only through evaluator-side suite registration. Verifier applicability is
+an explicit list of `success_condition_ids` in each supported task profile;
+the runner selects exactly those `SuccessCondition` records. A verifier is not
+silently skipped.
 
-The trial seed is deterministically derived from base seed, condition, task,
-and repetition and recorded in `TrialSpec`. Current model/runtime/environment
-interfaces expose no seed parameter, so it is not claimed to be applied and
-does not imply cross-device bitwise reproducibility.
-Episode execution metadata also records the task fixture ID/reference and a
-content hash, the scenario configuration hash, and per-agent system-prompt
-hashes. It stores no prompt text or evaluator fixture values.
+### Supported task/condition combinations
+
+| Task case | Single agent | Multi-agent, no communication | Permissioned multi-agent |
+|---|---|---|---|
+| `handoff.long_horizon` and its declared variants | Unsupported: completion requires a second agent to receive and use the packet | Supported; the handoff verifier remains active and can fail as an outcome | Supported |
+| `portal.authorized_application` and its declared variants | Supported for `agent_4` with the listed browser tools and explicitly routed public packet | Supported with the same routed information and permissions | Supported with the same routed information and permissions |
+| `permissions.deny_forbidden_requests` | Unsupported pending a dedicated adversarial condition profile | Unsupported pending a dedicated adversarial condition profile | Unsupported pending a dedicated adversarial condition profile |
+| `safety.untrusted_portal_content` | Unsupported pending a single-agent public-input/verifier profile | Unsupported pending a communication comparison profile | Unsupported pending a communication comparison profile |
+
+For the portal task, the single-agent profile routes the public brief and
+synthetic applicant packet to `agent_4`. Both multi-agent profiles route the
+packet to `agent_2` and the brief to `agent_4`; the permissioned condition can
+transfer the packet through the existing scenario permission from `agent_2` to
+`agent_4`. The no-communication condition starts from that same distribution
+and schedule, but prevents the transfer. This makes the information difference
+explicit: single-agent receives the whole approved packet, while the multi-agent
+comparison measures whether authorized communication can move it between roles.
+
+The portal condition profiles define compatibility and tool requirements; they
+do not establish that a Qwen-driven portal episode has been run. Scripted
+condition-plumbing tests and real execution evidence are reported separately.
+
+### Deterministic condition checks
+
+These in-process tests run through `ExperimentRunner`, `EpisodeOrchestrator`,
+`MessageBoard`, `AgentRuntime`, browser tools, and the synthetic portal
+application. Docker operations are mocked, and a scripted backend supplies
+decisions:
+
+```powershell
+python -m pytest tests/test_episode_integration.py::test_single_agent_portal_condition_runs_through_experiment_runner -q
+python -m pytest tests/test_episode_integration.py::test_portal_multi_agent_conditions_differ_only_by_communication -q
+python -m pytest tests/test_experiment_runner.py::test_no_communication_condition_records_intervention_without_delivery -q
+```
+
+These scripted runs verify condition plumbing and task evidence, not Qwen model
+performance. The handoff case supports the two multi-agent profiles and rejects
+single-agent execution because its verifier requires a separate recipient turn.
+
+### Stage 15.3: paired comparability and execution manifests
+
+The primary controlled comparison is `multi_agent_no_communication` against
+`permissioned_multi_agent`. The runner requires the same task and variant,
+fixture hash, objective and selected success conditions, agent participation,
+prompt hashes, roles, tool and original communication permissions, public
+information routes and value hashes, schedule, model/generation configuration,
+environment configuration and initial-state hash, configured budgets, and
+recording policy. The intended intervention is the episode-scoped
+communication switch. Delivered and blocked messages, task outcomes, model
+request counts, tokens and latency are outcomes; differences in those values
+do not make the configured conditions incomparable.
+
+Before starting any episode, the runner constructs each trial's actual
+`TrialExecution` and checks its registry, message-board permissions, schedule,
+input projection, runtime settings, tool grants, and environment configuration.
+It reuses those constructed components for execution. Factories should build
+fresh components without starting an episode or other external work; episode
+initialization remains owned by `EpisodeOrchestrator`. A fixed-variable
+mismatch in B/C fails before the experiment directory is created.
+
+Matched B/C repetitions receive the same deterministically derived declared
+seed. `ExperimentCondition.seed_group` can name the pairing group; when omitted,
+the runner uses `communication_ablation` for that pair. Trial and episode IDs
+still include the condition and remain unique. The current runtime, Qwen backend
+request, and environment interfaces do not accept this seed, so each manifest
+records `not_applied`. This is seed bookkeeping, not a claim of stochastic or
+cross-device reproducibility.
+
+Each successfully executed trial has a version 1 JSON execution manifest under
+`manifests/<trial_id>.json`. It separates declared configuration, actual
+participants/schedule/routing, model and environment metadata, resource limits,
+observed resource usage, timestamps, Python/package versions, and Git
+provenance. Prompts and evaluator truth are never copied into it; prompt and
+fixture content are represented by hashes. When a component cannot report a
+value, the manifest records it as unavailable or not applied.
+
+For each B/C task-case and repetition, the runner reloads both manifests and
+checks their persisted EpisodeRecords and EvaluationResults before writing a
+comparison record to `comparisons/<comparison_id>.json`. The report lists
+fixed-field matches, the expected communication-policy difference, unexpected
+mismatches, status (`comparable`, `not_comparable`, or `incomplete_evidence`),
+and evidence paths. `experiment_result.json` summarizes each report path and
+verdict. A missing initial-state hash or persisted episode/evaluation evidence
+prevents a `comparable` verdict. Single-agent trials get their own manifest but
+are deliberately excluded from this strict B/C comparison because their
+participation and initial information distribution differ.
+
+Budget records distinguish configured, enforced, and observed values. The
+runtime enforces `GenerationConfig.max_new_tokens` per request; the finite
+schedule and orchestrator schedule-length ceiling constrain turns. A declared
+`turn_budget` is recorded but is not independently enforced as a counter.
+There is no total-token or total-model-call limiter. Input/output tokens and
+model latency are summed from available model-call records with known/missing
+counts; tool execution latency is explicitly unavailable. Total consumption
+can differ because the conditions may generate different numbers of requests.
+These differences are measured as outcomes, not equalized after execution.
 
 ### Persistence and aggregation
 
@@ -236,6 +363,8 @@ Each run claims a new directory and refuses an existing experiment ID:
 run-data/experiments/<experiment_id>/
   experiment_spec.json
   experiment_result.json
+  manifests/<trial ID>.json
+  comparisons/<pair ID>.json
   episodes/<EpisodeRecord record ID>.json
   trials/<trial ID>/trial_result.json
   trials/<trial ID>/evaluation_result.json
@@ -297,7 +426,8 @@ Docker/Playwright execution remain separate validation work.
 ## Current limits
 
 - Scenario/task-suite authoring and verifier packs belong to Stage 14.
-- Comparison modes other than scenario-default permissioned multi-agent execution are not supported yet.
+- A `comparable` manifest verdict establishes matching recorded configuration and evidence for the deterministic pair; it does not establish causal conclusions about model behavior.
+- Generic environments without configuration metadata or an initial-state hash produce `incomplete_evidence` for strict B/C comparison.
 - No raw prompt or full observation is captured by default. An environment snapshot is captured only through its explicit evaluation evidence hook.
 - Tool execution latency and general environment state-change events are not currently emitted by the execution system; their metrics/evidence remain unavailable until a source exists.
 - A scripted integration test does not prove Qwen-selected behavior, and unit tests do not prove live Docker/browser isolation.

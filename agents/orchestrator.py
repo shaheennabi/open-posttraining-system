@@ -118,6 +118,7 @@ class EpisodeResult:
     ended_at: datetime | None = None
     evaluation_evidence: Mapping[str, Any] | None = None
     evidence_capture_error: str | None = None
+    initial_environment_metadata: Mapping[str, Any] | None = None
 
     def to_dict(self, *, include_model_output: bool = False) -> dict[str, Any]:
         return {
@@ -193,10 +194,13 @@ class EpisodeOrchestrator:
         schedule: Sequence[str],
         *,
         agent_visible_inputs: Mapping[str, Mapping[str, Any]] | None = None,
+        communication_enabled: bool = True,
     ) -> EpisodeResult:
         """Run one finite schedule in order, stopping on the first fatal failure."""
         self._validate_episode_id(episode_id)
         checked_schedule = self._validate_schedule(schedule)
+        if type(communication_enabled) is not bool:
+            raise TypeError("communication_enabled must be a boolean")
         visible_inputs = dict(agent_visible_inputs or {})
         for agent_id, value in visible_inputs.items():
             self.agent_registry.get(agent_id)
@@ -216,6 +220,7 @@ class EpisodeOrchestrator:
         cleanup_error: str | None = None
         evaluation_evidence = None
         evidence_capture_error = None
+        initial_environment_metadata: Mapping[str, Any] = {"initial_state_capture": "unavailable"}
         initialized = False
         tool_registry: ToolRegistry | None = None
         dispatcher: ToolDispatcher | None = None
@@ -223,6 +228,17 @@ class EpisodeOrchestrator:
         try:
             self.environment.initialize_episode(episode_id)
             initialized = True
+            capture_initial = getattr(self.environment, "capture_initial_state_metadata", None)
+            if callable(capture_initial):
+                try:
+                    captured = capture_initial(episode_id)
+                    if isinstance(captured, Mapping):
+                        initial_environment_metadata = dict(captured)
+                except Exception as exc:
+                    initial_environment_metadata = {
+                        "initial_state_capture": "unavailable",
+                        "initial_state_capture_error": type(exc).__name__,
+                    }
             tool_registry = self.environment.tool_registry_for_episode(episode_id)
             if not isinstance(tool_registry, ToolRegistry):
                 raise TypeError("environment must return a ToolRegistry for the episode")
@@ -321,6 +337,7 @@ class EpisodeOrchestrator:
                             payload["content"],
                             step_index,
                             conditions=conditions,
+                            communication_enabled=communication_enabled,
                         )
                         outcome = "dispatched" if dispatch_result.accepted else "rejected"
                     else:
@@ -431,6 +448,7 @@ class EpisodeOrchestrator:
             ended_at=ended_at,
             evaluation_evidence=evaluation_evidence,
             evidence_capture_error=evidence_capture_error,
+            initial_environment_metadata=initial_environment_metadata,
         )
 
     def _validate_schedule(self, schedule: Sequence[str]) -> tuple[str, ...]:

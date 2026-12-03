@@ -8,7 +8,7 @@ import math
 import re
 import subprocess
 import time
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, is_dataclass, replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -26,6 +26,14 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PORTAL_CONFIG = PROJECT_ROOT / "configs" / "fake_government_portal.json"
 _IMAGE_NAME = re.compile(r"^[^\s-][^\s]*$")
 _DOCKER_SIZE = re.compile(r"^[1-9][0-9]*(?:k|m|g|ki|mi|gi)?$", re.IGNORECASE)
+
+
+def _without_episode_ids(value):
+    if isinstance(value, dict):
+        return {key: _without_episode_ids(item) for key, item in value.items() if key != "episode_id"}
+    if isinstance(value, list):
+        return [_without_episode_ids(item) for item in value]
+    return value
 
 
 @dataclass
@@ -58,6 +66,7 @@ class PortalEnvironment:
                 raise ValueError(f"portal environment configuration is missing {key}")
         self._validate_config(config)
         self._portal_config = config
+        self._portal_config_path = Path(portal_config_path).resolve()
         if sandbox_config is None:
             sandbox_path = Path(portal_config_path).parent / config.get("sandbox_config", "browser_sandbox.json")
             if not sandbox_path.exists():
@@ -70,6 +79,26 @@ class PortalEnvironment:
         self._docker_executable = self._sandbox_config.docker_executable
         self._episodes: dict[str, _PortalEpisode] = {}
         self._observation_builder = ObservationBuilder()
+
+    @property
+    def configuration_metadata(self) -> dict:
+        sandbox = asdict(self._sandbox_config) if is_dataclass(self._sandbox_config) else None
+        adapter_name = getattr(DockerSandbox, "__name__", type(DockerSandbox).__name__)
+        mode = "in_process" if "InProcess" in adapter_name else "docker"
+        return {
+            "environment_id": "portal",
+            "portal_config_ref": str(self._portal_config_path),
+            "portal_config_sha256": hashlib.sha256(self._portal_config_path.read_bytes()).hexdigest(),
+            "sandbox_config": sandbox,
+            "execution_mode": mode,
+        }
+
+    def capture_initial_state_metadata(self, episode_id: str) -> dict:
+        snapshot = self.inspect_episode(episode_id)
+        normalized = _without_episode_ids(snapshot)
+        encoded = json.dumps(normalized, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        return {"initial_state_sha256": hashlib.sha256(encoded.encode("utf-8")).hexdigest(),
+                "initial_state_capture": "available"}
 
     def initialize_episode(self, episode_id: str) -> None:
         if not isinstance(episode_id, str) or not episode_id.strip() or episode_id != episode_id.strip():

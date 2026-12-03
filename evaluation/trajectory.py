@@ -298,9 +298,9 @@ class EpisodeRecord:
                 for message in item.observed_messages
             ]
             observed_tools = []
-            for result in item.observed_tool_results:
-                data = result.to_dict()
-                source = tool_sources.get(id(result))
+            for observed_result in item.observed_tool_results:
+                data = observed_result.to_dict()
+                source = tool_sources.get(id(observed_result))
                 if source is not None:
                     data["source_step_index"], data["source_action_id"] = source
                 if not policy.include_tool_outputs:
@@ -313,7 +313,7 @@ class EpisodeRecord:
                 accepted = bool(getattr(dispatch_result, "accepted", False))
                 delivered = getattr(dispatch_result, "message", None)
                 observed.append(RecordedMessage(
-                    delivered.message_id if isinstance(delivered, Message) else None,
+                    delivered.message_id if isinstance(delivered, Message) else getattr(dispatch_result, "attempted_message_id", None),
                     item.agent_id,
                     payload.get("recipient_id", "") if isinstance(payload, Mapping) else "",
                     item.step_index,
@@ -383,6 +383,7 @@ class EpisodeRecord:
             },
             execution_metadata=metadata,
             environment_metadata={
+                **dict(result.initial_environment_metadata or {}),
                 **dict(environment_metadata or {}),
                 **({"portal_evidence": dict(result.evaluation_evidence)} if result.evaluation_evidence is not None else {}),
                 **({"evidence_capture_error": result.evidence_capture_error} if result.evidence_capture_error else {}),

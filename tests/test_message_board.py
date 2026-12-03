@@ -62,6 +62,24 @@ def test_ubaid_sahil_permission_requires_explicit_true_condition(board):
     assert allowed.accepted
 
 
+def test_condition_block_follows_permissions_and_never_stores_message(board):
+    allowed_but_disabled = board.send(
+        "agent_1", "agent_2", "condition-episode", "private content", 4,
+        communication_enabled=False,
+    )
+    unauthorized_and_disabled = board.send(
+        "agent_1", "agent_3", "condition-episode", "private content", 5,
+        communication_enabled=False,
+    )
+
+    assert not allowed_but_disabled.accepted
+    assert allowed_but_disabled.reason_code == "communication_disabled_by_condition"
+    assert allowed_but_disabled.attempted_message_id
+    assert not unauthorized_and_disabled.accepted
+    assert unauthorized_and_disabled.reason_code == "permission_denied"
+    assert board.get_conversation_history(AgentSession("agent_2", "condition-episode")) == ()
+
+
 def test_send_rejects_unknown_agents_invalid_conditions_and_blocked_recipients(board):
     assert "unknown sender" in send(board, "unknown", "agent_2").reason
     assert "unknown recipient" in send(board, "agent_1", "unknown").reason

@@ -12,7 +12,12 @@ from evaluation.trajectory import _freeze, _thaw
 
 
 EXPERIMENT_SCHEMA_VERSION = 1
-SUPPORTED_CONDITION_MODE = "scenario_default_permissioned_multi_agent"
+SINGLE_AGENT_MODE = "single_agent"
+NO_COMMUNICATION_MODE = "multi_agent_no_communication"
+PERMISSIONED_MODE = "permissioned_multi_agent"
+LEGACY_PERMISSIONED_MODE = "scenario_default_permissioned_multi_agent"
+SUPPORTED_CONDITION_MODES = frozenset({SINGLE_AGENT_MODE, NO_COMMUNICATION_MODE, PERMISSIONED_MODE, LEGACY_PERMISSIONED_MODE})
+SUPPORTED_CONDITION_MODE = LEGACY_PERMISSIONED_MODE
 
 
 def _object(value: Mapping[str, Any], name: str) -> Mapping[str, Any]:
@@ -34,20 +39,29 @@ class ExperimentCondition:
     execution_config: Mapping[str, Any] = field(default_factory=dict)
     agent_participation: Mapping[str, Any] = field(default_factory=lambda: {"mode": "scenario_default"})
     communication: Mapping[str, Any] = field(default_factory=lambda: {"mode": "scenario_default"})
+    schedule: Mapping[str, Any] = field(default_factory=lambda: {"mode": "factory"})
+    task_requirements: Mapping[str, Any] = field(default_factory=dict)
+    seed_group: str | None = None
 
     def __post_init__(self) -> None:
         for name in ("condition_id", "name", "description", "execution_mode"):
             if not isinstance(getattr(self, name), str) or not getattr(self, name).strip():
                 raise ValueError(f"{name} must be a non-empty string")
-        for name in ("execution_config", "agent_participation", "communication"):
+        if self.execution_mode not in SUPPORTED_CONDITION_MODES:
+            raise ValueError(f"unsupported execution condition {self.execution_mode!r}")
+        for name in ("execution_config", "agent_participation", "communication", "schedule", "task_requirements"):
             object.__setattr__(self, name, _object(getattr(self, name), name))
+        if self.seed_group is not None and (not isinstance(self.seed_group, str) or not self.seed_group.strip()):
+            raise ValueError("seed_group must be a non-empty string or None")
 
     def to_dict(self) -> dict[str, Any]:
         return {"condition_id": self.condition_id, "name": self.name,
                 "description": self.description, "execution_mode": self.execution_mode,
                 "execution_config": _thaw(self.execution_config),
                 "agent_participation": _thaw(self.agent_participation),
-                "communication": _thaw(self.communication)}
+                "communication": _thaw(self.communication),
+                "schedule": _thaw(self.schedule),
+                "task_requirements": _thaw(self.task_requirements), "seed_group": self.seed_group}
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> ExperimentCondition:
@@ -190,6 +204,7 @@ class TrialResult:
     metrics: tuple[Mapping[str, Any], ...] = ()
     failure: Mapping[str, Any] | None = None
     schema_version: int = EXPERIMENT_SCHEMA_VERSION
+    manifest_path: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.trial, TrialSpec):
@@ -210,6 +225,8 @@ class TrialResult:
             raise ValueError("terminal trial results require completed_at")
         if self.evaluation_result_path is not None and self.evaluation_status is None:
             raise ValueError("evaluation_result_path requires evaluation_status")
+        if self.manifest_path is not None and (not isinstance(self.manifest_path, str) or not self.manifest_path.strip()):
+            raise ValueError("manifest_path must be a non-empty relative path or None")
         object.__setattr__(self, "metrics", tuple(_object(item, "metric") for item in self.metrics))
         if self.failure is not None:
             object.__setattr__(self, "failure", _object(self.failure, "failure"))
@@ -222,7 +239,7 @@ class TrialResult:
                 "evaluation_result_path": self.evaluation_result_path,
                 "metrics": [_thaw(item) for item in self.metrics],
                 "failure": _thaw(self.failure) if self.failure is not None else None,
-                "schema_version": self.schema_version}
+                "schema_version": self.schema_version, "manifest_path": self.manifest_path}
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> TrialResult:

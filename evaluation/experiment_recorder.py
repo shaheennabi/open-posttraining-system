@@ -10,6 +10,7 @@ from typing import Any, Mapping
 
 from evaluation.contracts import EvaluationResult
 from evaluation.experiments import ExperimentResult, ExperimentSpec, TrialResult, TrialStatus
+from evaluation.reproducibility import ComparisonReport, ExecutionManifest
 from evaluation.trajectory import EpisodeRecord
 
 
@@ -27,6 +28,8 @@ class ExperimentRecorder:
             raise FileExistsError(f"experiment output already exists: {directory}") from exc
         (directory / "trials").mkdir()
         (directory / "episodes").mkdir()
+        (directory / "manifests").mkdir()
+        (directory / "comparisons").mkdir()
         self._write(directory / "experiment_spec.json", spec.to_dict(), replace=False)
         return directory
 
@@ -67,6 +70,32 @@ class ExperimentRecorder:
         self._write(path, {"schema_version": 1, "evaluation_result": result.to_dict()}, replace=False)
         return path
 
+    def record_manifest(self, directory: Path, manifest: ExecutionManifest) -> Path:
+        path = directory / "manifests" / f"{manifest.trial_id}.json"
+        self._write(path, manifest.to_dict(), replace=False)
+        return path
+
+    def record_comparison(self, directory: Path, report: ComparisonReport) -> Path:
+        path = directory / "comparisons" / f"{report.comparison_id}.json"
+        self._write(path, report.to_dict(), replace=False)
+        return path
+
+    @staticmethod
+    def load_manifest(path: str | Path) -> ExecutionManifest:
+        with Path(path).open("r", encoding="utf-8") as source:
+            data = json.load(source)
+        if not isinstance(data, dict) or isinstance(data.get("schema_version"), bool) or data.get("schema_version") != 1:
+            raise ValueError("unsupported execution manifest schema_version")
+        return ExecutionManifest.from_dict(data)
+
+    @staticmethod
+    def load_comparison(path: str | Path) -> ComparisonReport:
+        with Path(path).open("r", encoding="utf-8") as source:
+            data = json.load(source)
+        if not isinstance(data, dict) or isinstance(data.get("schema_version"), bool) or data.get("schema_version") != 1:
+            raise ValueError("unsupported comparison manifest schema_version")
+        return ComparisonReport.from_dict(data)
+
     def finish(self, directory: Path, result: ExperimentResult) -> Path:
         spec = self.load_spec(directory / "experiment_spec.json")
         if result.experiment_id != spec.experiment_id or directory.name != spec.experiment_id:
@@ -94,11 +123,30 @@ class ExperimentRecorder:
                     episode = EpisodeRecord.from_dict(json.load(source))
                 if episode.episode_id != trial.episode_id:
                     raise ValueError(f"episode reference for trial {trial.trial_id!r} has a different ID")
+            if item.manifest_path is not None:
+                manifest = self.load_manifest(_referenced_path(directory, item.manifest_path))
+                if manifest.trial_id != trial.trial_id or manifest.episode_id != trial.episode_id:
+                    raise ValueError(f"manifest reference for trial {trial.trial_id!r} has different IDs")
             if item.evaluation_result_path is not None:
                 evaluation_path = _referenced_path(directory, item.evaluation_result_path)
                 evaluation = self.load_evaluation(evaluation_path)
                 if evaluation.episode_id != trial.episode_id or evaluation.status.value != item.evaluation_status:
                     raise ValueError(f"evaluation reference for trial {trial.trial_id!r} does not match its result")
+        comparison_rows = result.summaries.get("paired_comparisons", {})
+        if not isinstance(comparison_rows, Mapping):
+            raise ValueError("paired_comparisons summary must be an object")
+        trial_ids = {item.trial.trial_id for item in result.trials}
+        comparison_ids: set[str] = set()
+        for row in comparison_rows.values():
+            if not isinstance(row, Mapping) or not isinstance(row.get("comparison_path"), str):
+                raise ValueError("paired comparison summary rows require comparison_path")
+            report = self.load_comparison(_referenced_path(directory, row["comparison_path"]))
+            if report.comparison_id in comparison_ids:
+                raise ValueError("experiment result references a duplicate comparison identity")
+            comparison_ids.add(report.comparison_id)
+            if (report.status != row.get("status")
+                    or report.status != "incomplete_evidence" and not set(report.trial_ids) <= trial_ids):
+                raise ValueError("persisted comparison does not match its experiment result summary")
         path = directory / "experiment_result.json"
         self._write(path, result.to_dict(), replace=False)
         return path
