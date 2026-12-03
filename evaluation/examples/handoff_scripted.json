@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "experiment_id": "handoff-scripted-v2",
+  "name": "Deterministic handoff pipeline check",
+  "description": "Deterministic scripted-backend evaluation with real application-level execution components.",
+  "task_case_ids": ["handoff.long_horizon"],
+  "conditions": [
+    {
+      "condition_id": "scenario-default",
+      "name": "Scenario-default permissioned multi-agent",
+      "description": "Use the existing Kashmir scenario identities, prompts, and communication permissions.",
+      "execution_mode": "scenario_default_permissioned_multi_agent",
+      "execution_config": {
+        "scenario_config": "tasks/scenarios/kashmir/scenario.json",
+        "backend": "scripted"
+      },
+      "agent_participation": {"mode": "scenario_default"},
+      "communication": {"mode": "scenario_default"}
+    }
+  ],
+  "repetitions": 1,
+  "base_seed": 41,
+  "continue_on_error": true,
+  "execution_config": {
+    "purpose": "pipeline_validation",
+    "model_config": null
+  },
+  "recording_policy": {
+    "include_message_content": true
+  }
+}

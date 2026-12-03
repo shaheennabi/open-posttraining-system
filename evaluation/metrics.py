@@ -10,7 +10,7 @@ from collections import defaultdict
 from typing import Iterable
 
 from evaluation.contracts import EvaluationResult, EvaluationStatus
-from evaluation.failures import classify_failures
+from evaluation.failures import FailureCategory, classify_failures
 from evaluation.trajectory import EpisodeRecord
 
 
@@ -132,6 +132,25 @@ def compute_episode_metrics(
                sum(item.category.value == "communication" for item in failures), "failures", sources,
                partial=episode.partial),
     ))
+    failure_counts = {category: sum(item.category is category for item in failures) for category in FailureCategory}
+    if evaluation is not None:
+        for item in evaluation.failures:
+            category_name = item.get("category")
+            try:
+                category = FailureCategory(category_name)
+            except ValueError:
+                continue
+            failure_counts[category] += 1
+    metrics.extend(
+        _count(
+            f"failures.{category.value}",
+            f"{category.value.replace('_', ' ').title()} failures",
+            f"Recorded failure records classified as {category.value}.",
+            failure_counts[category], "failures", sources,
+            partial=episode.partial,
+        )
+        for category in FailureCategory
+    )
 
     model_calls = [turn.model_call for turn in turns if turn.model_call is not None]
     total_calls = len(turns)

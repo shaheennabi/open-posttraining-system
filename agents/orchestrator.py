@@ -187,10 +187,21 @@ class EpisodeOrchestrator:
         self.context_manager = context_manager or AgentContextManager()
         self._used_episode_ids: set[EpisodeID] = set()
 
-    def run_episode(self, episode_id: EpisodeID, schedule: Sequence[str]) -> EpisodeResult:
+    def run_episode(
+        self,
+        episode_id: EpisodeID,
+        schedule: Sequence[str],
+        *,
+        agent_visible_inputs: Mapping[str, Mapping[str, Any]] | None = None,
+    ) -> EpisodeResult:
         """Run one finite schedule in order, stopping on the first fatal failure."""
         self._validate_episode_id(episode_id)
         checked_schedule = self._validate_schedule(schedule)
+        visible_inputs = dict(agent_visible_inputs or {})
+        for agent_id, value in visible_inputs.items():
+            self.agent_registry.get(agent_id)
+            if not isinstance(value, Mapping):
+                raise TypeError("agent_visible_inputs values must be mappings")
         if episode_id in self._used_episode_ids:
             raise ValueError(f"episode_id has already been used: {episode_id}")
         self._used_episode_ids.add(episode_id)
@@ -247,13 +258,17 @@ class EpisodeOrchestrator:
                     conversation = self.message_board.get_conversation_history(session)
                     self.context_manager.update_conversation(session, conversation)
                     results_for_turn = tuple(pending_results[agent_id])
+                    visible_state = (
+                        {"task_input": dict(visible_inputs[agent_id])}
+                        if agent_id in visible_inputs else None
+                    )
                     phase = FailurePhase.OBSERVATION
                     observation = self.environment.build_observation(
                         agent=agent,
                         session=session,
                         step_index=step_index,
                         unread_messages=unread,
-                        visible_environment_state=None,
+                        visible_environment_state=visible_state,
                         tool_results=results_for_turn,
                     )
                     if not isinstance(observation, Observation):

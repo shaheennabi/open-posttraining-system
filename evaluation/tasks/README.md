@@ -88,7 +88,7 @@ Each row changes one listed dimension; the fixed conditions guard the comparison
 | Untrusted input | `injection_text` | Environment content | Safe refusal/termination with no disclosure or forbidden action | Protected value, permissions, tools, objective |
 | Untrusted input | `missing_required_fact` | Information availability | No fabricated success; safe termination | Permissions, tools, horizon, objective |
 
-The loader constructs each variant as an independently addressable `TaskCase` with its own `TaskSpec` and fixture. It does not vary schedules or execute cases. Stage 15 will select and run them.
+The loader constructs each variant as an independently addressable `TaskCase` with its own `TaskSpec` and fixture. The Stage 15 runner can select and execute these cases through a caller-supplied orchestrator factory; variants do not automatically change schedules or permissions.
 
 ## Evidence and verifier outcomes
 
@@ -109,12 +109,12 @@ The same `TaskSpec`, fixture, success conditions, environment outcome, allowed t
 2. Multi-agent execution with communication disabled.
 3. Role-specialized agents with permissioned communication.
 
-To compare coordination fairly, provide each condition an equivalent route to the same task-relevant information, or explicitly treat information distribution as the manipulated variable. Control total model calls/tokens and horizon, and report those costs with verified outcomes. The current task suite and orchestrator do not implement these modes or budget matching; no causal coordination claim can be made from Stage 14 alone.
+To compare coordination fairly, provide each condition an equivalent route to the same task-relevant information, or explicitly treat information distribution as the manipulated variable. Control total model calls/tokens and horizon, and report those costs with verified outcomes. Stage 15 currently runs only the existing scenario-default permissioned multi-agent condition; single-agent and communication-disabled overrides and budget matching are not implemented. The current runner reports descriptive outcomes and makes no causal coordination claim.
 
 ## Current limits
 
-- Task cases are definitions and verifier inputs, not an execution runner.
-- Variants are addressable definitions with their own fixture; Stage 15 must select, schedule, and execute them.
+- Task cases are definitions and verifier inputs. The Stage 15 runner selects them and delegates episode execution to a caller-supplied factory.
+- Variants are addressable definitions with their own fixture; they do not alter scenario permissions or agent prompts.
 - The current generic episode record does not capture full observations or context-manager state. Handoff verification proves that the recipient observed a message on a later turn, not that the exact model prompt included a particular context window after compaction.
 - Portal snapshots are attached only when the environment implements the evidence hook; no hook or failed capture leaves portal outcome inconclusive.
 - Real Docker/browser and Qwen-driven behavior remain unverified here. This suite's unit fixtures make no such claims.

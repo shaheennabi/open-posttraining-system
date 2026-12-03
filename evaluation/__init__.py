@@ -34,6 +34,16 @@ from evaluation.task_verifiers import (
     portal_evidence,
     register_task_verifiers,
 )
+from evaluation.experiments import (
+    ExperimentCondition,
+    ExperimentResult,
+    ExperimentSpec,
+    TrialResult,
+    TrialSpec,
+    TrialStatus,
+)
+from evaluation.experiment_runner import ExperimentRunner, InfrastructureBlockedError, TrialExecution
+from evaluation.experiment_recorder import ExperimentRecorder
 from evaluation.verifiers import (
     EpisodeCompletedVerifier,
     NoUnauthorizedToolCallVerifier,
@@ -45,6 +55,12 @@ from evaluation.verifiers import (
 
 __all__ = [
     "EpisodeCompletedVerifier",
+    "ExperimentCondition",
+    "ExperimentRecorder",
+    "ExperimentResult",
+    "ExperimentRunner",
+    "ExperimentSpec",
+    "InfrastructureBlockedError",
     "AgentTaskInput",
     "EpisodeRecord",
     "EvaluationEngine",
@@ -65,6 +81,10 @@ __all__ = [
     "TaskSuiteError",
     "TrajectoryRecorder",
     "TurnRecord",
+    "TrialExecution",
+    "TrialResult",
+    "TrialSpec",
+    "TrialStatus",
     "VerifierInfrastructureError",
     "VerifierRegistry",
     "VerifierResult",
