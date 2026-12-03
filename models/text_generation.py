@@ -49,8 +49,9 @@ def generate_text(
     padded = input_ids + [tokenizer.pad_token_id] * (padded_len - n)
 
     kv_cache.ensure_capacity(padded_len)
+    model_input = jnp.asarray([padded], dtype=jnp.int32, device=device)
     logits, key_cache, value_cache = model(
-        jnp.asarray([padded], dtype=jnp.int32, device=device),
+        model_input,
         kv_cache.key_cache, kv_cache.value_cache, kv_cache.cache_size
     )  # logits: [1, padded_len, vocab]
     kv_cache.set_cache(key_cache, value_cache, n)  # only the n real tokens count
@@ -99,8 +100,17 @@ def generate_text(
             "input_tokens": n,
             "output_tokens": len(generated_ids),
             "finish_reason": "stop_token" if stopped_by_token else "max_new_tokens",
+            "input_device": _device_names(model_input),
+            "logits_device": _device_names(logits),
+            "kv_cache_device": _device_names(kv_cache.key_cache),
+            "kv_cache_dtype": str(kv_cache.key_cache.dtype),
         }
     return generated_text
+
+
+def _device_names(value) -> str:
+    devices = value.devices()
+    return ",".join(sorted(f"{item.platform}:{item.id}" for item in devices))
 
 
 if __name__ == "__main__":

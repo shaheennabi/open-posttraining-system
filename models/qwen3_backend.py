@@ -46,6 +46,7 @@ class Qwen3Backend:
         self._use_chat_template = use_chat_template
         self._enable_thinking = enable_thinking
         self._config_path = Path(config_path).resolve() if config_path is not None else None
+        self._last_generation_diagnostics: dict[str, Any] = {}
 
     @property
     def observability_metadata(self) -> dict[str, str]:
@@ -54,7 +55,20 @@ class Qwen3Backend:
             "backend": type(self).__name__,
             "model_name": MODEL_NAME,
             "device": f"{self._selection.platform}:{self._selection.device.id}",
+            "requested_device": self._selection.requested_backend,
         }
+
+    @property
+    def runtime_diagnostics(self) -> dict[str, Any]:
+        """Expose scalar placement and size facts without exposing parameter arrays."""
+        diagnostic = getattr(self._model, "runtime_diagnostics", None)
+        if not callable(diagnostic):
+            return {"availability": "unavailable"}
+        return dict(diagnostic())
+
+    @property
+    def last_generation_diagnostics(self) -> dict[str, Any]:
+        return dict(self._last_generation_diagnostics)
 
     @property
     def configuration_metadata(self) -> dict[str, Any]:
@@ -137,6 +151,7 @@ class Qwen3Backend:
     def generate(self, request: ModelRequest) -> ModelResponse:
         if not isinstance(request, ModelRequest):
             raise TypeError("request must be a ModelRequest")
+        self._last_generation_diagnostics = {}
         generated_text, details = generate_text(
             request.prompt,
             self._model,
@@ -148,6 +163,10 @@ class Qwen3Backend:
             return_metadata=True,
             device=self._selection.device,
         )
+        self._last_generation_diagnostics = {
+            key: value for key, value in details.items()
+            if key not in {"input_tokens", "output_tokens", "finish_reason"}
+        }
         return ModelResponse(
             generated_text=generated_text,
             input_tokens=details["input_tokens"],
@@ -158,6 +177,8 @@ class Qwen3Backend:
                 "decoding": "greedy",
                 "use_chat_template": self._use_chat_template,
                 "enable_thinking": self._enable_thinking,
+                **{key: value for key, value in details.items()
+                   if key not in {"input_tokens", "output_tokens", "finish_reason"}},
             },
         )
 
@@ -173,10 +194,15 @@ _shared_backend: Qwen3Backend | None = None
 _shared_lock = RLock()
 
 
-def load_shared_backend(device_backend: str = "auto") -> ModelBackend:
+def load_shared_backend(
+    device_backend: str = "auto",
+    *,
+    config_path: str | Path = DEFAULT_BACKEND_CONFIG,
+) -> ModelBackend:
     """Load one shared Qwen backend, rejecting attempts to switch its device."""
     global _shared_backend
     with _shared_lock:
+        requested_config = Path(config_path).resolve()
         if _shared_backend is not None:
             if device_backend != "auto":
                 requested = resolve_device(device_backend)
@@ -185,8 +211,13 @@ def load_shared_backend(device_backend: str = "auto") -> ModelBackend:
                         "the shared Qwen3 backend is already loaded on "
                         f"{_shared_backend._selection.platform}; restart the process to select another device"
                     )
+            if _shared_backend._config_path != requested_config:
+                raise ValueError(
+                    "the shared Qwen3 backend is already loaded from another configuration; "
+                    "restart the process to select another model configuration"
+                )
             return _shared_backend
         _shared_backend = Qwen3Backend.from_config(
-            DEFAULT_BACKEND_CONFIG, device_backend=device_backend
+            requested_config, device_backend=device_backend
         )
         return _shared_backend

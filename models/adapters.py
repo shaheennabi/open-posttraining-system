@@ -83,6 +83,7 @@ class ModelCallRecord:
     error_type: str | None = None
     error_message: str | None = None
     raw_generated_text: str | None = None
+    requested_device: str | None = None
 
     def __post_init__(self) -> None:
         if self.request_status not in {"succeeded", "failed"}:
@@ -103,7 +104,7 @@ class ModelCallRecord:
         ):
             raise ValueError("latency_seconds must be finite and nonnegative or None")
         for name in (
-            "backend", "model_name", "device", "finish_reason", "action_type",
+            "backend", "model_name", "device", "requested_device", "finish_reason", "action_type",
             "error_type", "error_message", "raw_generated_text",
         ):
             value = getattr(self, name)
@@ -116,6 +117,7 @@ class ModelCallRecord:
             "backend": self.backend,
             "model_name": self.model_name,
             "device": self.device,
+            "requested_device": self.requested_device,
             "latency_seconds": self.latency_seconds,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,

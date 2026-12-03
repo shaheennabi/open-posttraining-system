@@ -77,6 +77,22 @@ download_model(repo_id="Qwen/Qwen3-0.6B", local_dir=None) retrieves the supporte
 
 resolve_device selects one device and load_model places the parameter tree there. This is single-device placement, not sharding. DeviceSelection.to_dict() provides diagnostic metadata. A successful selection or fake-backend test does not show that a real generation completed; inspect the actual generation result and device placement on the target machine. Cross-device output comparisons are not automated.
 
+The Stage 16 local diagnostic completed one real `Qwen3-0.6B` generation on
+`cpu:0`; parsing and action validation succeeded. It took 188.685 seconds for
+3,545 input and 53 output tokens. This verified one runtime-to-action path,
+not an episode or the paired communication experiment. A subsequent CPU call
+was stopped after more than 16 minutes without returning as memory use rose.
+The [evaluation diagnostic report](../evaluation/stage16_model_pilot.md)
+records the checkpoint and tokenizer hashes and explains what remains
+unverified.
+
+The accelerator pilot entrypoint uses the same backend and can report scalar
+parameter count/dtype and the actual parameter, input, logits, and request-local
+KV-cache devices. Per-call trajectory records also include the requested and
+actual device. These diagnostics do not change decoding or cache behavior;
+remote accelerator placement is considered verified only after a real run
+records matching device values. See the [accelerator runbook](../evaluation/STAGE16_ACCELERATOR_RUNBOOK.md).
+
 ## Tests and changes
 
 Relevant tests include tests/test_device.py, tests/test_kv_cache.py, tests/test_mask.py, and tests/test_loss_grad.py. No tests were run for this README update.

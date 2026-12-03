@@ -60,6 +60,21 @@ def load_model(model_path, rope_theta=1_000_000, *, device=None):
             rope_theta=rope_theta,
         )
 
+    def runtime_diagnostics():
+        leaves = jax.tree_util.tree_leaves(params)
+        devices = sorted({
+            f"{device.platform}:{device.id}"
+            for leaf in leaves
+            for device in leaf.devices()
+        })
+        return {
+            "parameter_count": sum(int(leaf.size) for leaf in leaves),
+            "parameter_dtype": ",".join(sorted({str(leaf.dtype) for leaf in leaves})),
+            "parameter_devices": ",".join(devices),
+        }
+
+    model.runtime_diagnostics = runtime_diagnostics
+
     return model
 
 

@@ -115,6 +115,7 @@ class AgentRuntime:
             self.last_model_call = ModelCallRecord(
                 request_status="failed",
                 **self._backend_metadata(),
+                requested_device=self._device_backend,
                 latency_seconds=perf_counter() - started,
                 error_type=type(exc).__name__,
                 error_message=str(exc),
@@ -126,6 +127,7 @@ class AgentRuntime:
             self.last_model_call = ModelCallRecord(
                 request_status="failed",
                 **self._backend_metadata(),
+                requested_device=self._device_backend,
                 latency_seconds=latency,
                 error_type=type(exc).__name__,
                 error_message=str(exc),
@@ -138,6 +140,7 @@ class AgentRuntime:
             backend=_metadata_string(metadata.get("backend")),
             model_name=_metadata_string(metadata.get("model_name")),
             device=_metadata_string(metadata.get("device")),
+            requested_device=_metadata_string(metadata.get("requested_device")) or self._device_backend,
             latency_seconds=latency,
             input_tokens=response.input_tokens,
             output_tokens=response.output_tokens,
