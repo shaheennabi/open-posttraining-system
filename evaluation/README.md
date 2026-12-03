@@ -425,22 +425,21 @@ Docker/Playwright execution remain separate validation work.
 
 ### Stage 16: real Qwen3 pilot status
 
-The real Qwen3 action-generation gate passed on CPU, but the paired 70-turn
-portal conditions could not be run within the available CPU and memory budget.
-There are no Stage 16 trial artifacts or comparability verdict. See
-[the Stage 16 diagnostic report](stage16_model_pilot.md) for the measured
-turn, asset hashes, and exact validation limits. Do not interpret this gate as
-a model-driven episode or as evidence for either communication condition.
+Stage 16.2 added a portable accelerator runner and runbook. The user reported
+that a Lightning AI NVIDIA Tesla T4 detected and ran JAX 0.12.1/jaxlib 0.12.1
+on `gpu:0`, loaded Qwen3-0.6B (596,049,920 parameters, BF16), and subsequently
+completed model preflight. These are user-reported progress details; the
+corresponding run logs or result bundle are not available in this checkout for
+independent verification.
 
-Stage 16.2 adds a portable remote runner:
-`python -m evaluation.run_accelerator_pilot --mode preflight --expected-platform tpu`
-checks the accelerator and a real generated Action. After that succeeds,
-`python -m evaluation.run_accelerator_pilot --mode full --expected-platform tpu`
-runs the fixed B/C pair and creates a ZIP under
-`run-data/accelerator-pilots/<run_id>/`. The
-[standalone accelerator runbook](STAGE16_ACCELERATOR_RUNBOOK.md) covers TPU
-and GPU setup, checkpoint assets, commands, result retrieval, and status
-interpretation. TPU execution is not yet validated in this checkout.
+The paired 70-turn B/C experiment was not executed. There are no verified
+task-completion results, condition comparisons, or research conclusions. The
+next planned evaluation is on Kaggle TPU: repeat preflight there, then run the
+unchanged paired experiment if preflight passes. See
+[the Stage 16 progress report](stage16_model_pilot.md) and the
+[accelerator runbook](STAGE16_ACCELERATOR_RUNBOOK.md) for the exact evidence
+boundary, setup, commands, and result interpretation. Local model downloads
+and temporary CPU diagnostic bundles were removed during cleanup.
 
 ## Current limits
 

@@ -236,3 +236,16 @@ research/figures
 
 # Generated episode records
 run-data/
+
+# Stage 16 accelerator pilot outputs (diagnostics, run records, and ZIP bundles)
+/run-data/accelerator-pilots/
+
+# Downloaded Qwen3 inference assets; keep models/qwen/README.md tracked
+/models/qwen/model.safetensors
+/models/qwen/tokenizer.json
+/models/qwen/tokenizer_config.json
+/models/qwen/config.json
+
+# Local Stage 16 diagnostic files
+/stage16_latest_failure.zip
+/preflight_debug.txt

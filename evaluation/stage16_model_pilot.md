@@ -1,80 +1,83 @@
-# Stage 16: Model-driven pilot status
+# Stage 16: Model-driven pilot progress
 
-## Result
+## Current status
 
-The real-model turn gate succeeded, but the paired experimental pilot did not
-run. This is partial Stage 16 validation, not a completed experiment. No B/C
-trial, episode, evaluation result, manifest, or comparability verdict was
-produced, and there is no Stage 16 run directory under `run-data/`.
+Stage 16.2 added a portable, fail-closed accelerator pilot runner. The
+infrastructure is ready to resume, but the planned B/C model-driven evaluation
+has not been run. There are no verified task-completion results, condition
+comparisons, or research conclusions.
 
-The gate used the existing `AgentRuntime` and shared `Qwen3Backend` path with
-the local `Qwen3-0.6B` assets. A real generated response passed through
-Observation, runtime, backend generation, action parsing, and action
-validation:
+The next planned evaluation environment is Kaggle TPU. Repeat the real-model
+preflight there first. Only after it passes should the unchanged paired
+70-turn experiment be started.
 
-| Measurement | Observed value |
+## Progress reported from Lightning AI
+
+The following accelerator progress was reported by the user after work on a
+Lightning AI machine. It is useful project history, but the execution logs or
+result bundle were not available in this checkout for independent artifact
+verification. No unreported latency, token count, action, or task outcome is
+inferred here.
+
+| User-reported progress | Reported value |
 |---|---|
-| Agent | `agent_2` |
-| Backend / model | `Qwen3Backend` / `Qwen3-0.6B` |
-| Requested device | `cpu` |
-| Actual device | `cpu:0` |
-| JAX backend | `cpu` |
-| Python / JAX / Flax | 3.12.7 / 0.12.1 / 0.12.12 |
-| Action | `send_message` |
-| Parser / action validation | passed / passed |
-| Generation latency | 188.685 seconds |
-| Input / output tokens | 3,545 / 53 |
-| Finish reason | `stop_token` |
-| Model-call count in this gate | 1 |
+| Environment | Lightning AI, NVIDIA Tesla T4 |
+| JAX / jaxlib | 0.12.1 / 0.12.1 |
+| JAX device | Detected and executed on `gpu:0` |
+| Model assets | Qwen3-0.6B assets downloaded |
+| Loaded model | 596,049,920 parameters, BF16, on `gpu:0` |
+| Portability issue | A Windows/Linux fixture path issue was identified and corrected |
+| Model preflight | The user subsequently reported that it completed |
 
-The diagnostic did not include the message-board or tool-dispatch path. It did
-not run an episode, and the generated content and prompt were not retained.
-The values above came from diagnostic output; they are not backed by a
-persisted `TrialResult`, `EpisodeRecord`, `EvaluationResult`, or Stage 15.3
-manifest.
+The completion report did not include a transferable diagnostic bundle or
+preflight metrics. The local bundles found during this cleanup were from the
+Windows CPU-only preflight attempts, and those bundles are being removed. The
+repository therefore retains the progress report above as user-reported, not
+as a verified Stage 16.2 result artifact.
 
-## Why the paired run stopped
+## Verified implementation and local evidence
 
-This machine exposed only a JAX CPU device; `nvidia-smi` was unavailable. The
-required portal pair uses the existing fixed 70-turn schedule per condition
-(one `agent_2` turn followed by 69 `agent_4` turns). The first real model call
-already took about 3 minutes 9 seconds. A follow-up CPU generation had not
-returned after more than 16 minutes while the Python process working set grew
-to about 4.6 GB. That diagnostic was stopped to avoid further resource
-exhaustion. Running the full paired schedule here is therefore not currently
-practical. The task and schedule were not shortened, and no scripted backend
-was substituted.
+The repository contains the reusable Stage 16.2 runner, Qwen-backed in-process
+portal adapter, fixed paired experiment specification, runbook, and permanent
+tests. The pair still declares condition B (`multi_agent_no_communication`)
+and condition C (`permissioned_multi_agent`) with the existing 70-turn
+schedule for each condition.
 
-## Experimental status
+Before cleanup, two local result bundles recorded only that the Windows host
+could not initialize JAX TPU; it exposed CPU only. They do not verify the
+reported Lightning GPU execution. The downloaded Qwen3 files were present in
+the ignored local asset directory, but are removed by this cleanup and will be
+downloaded again in the Kaggle environment.
 
-- Condition B (`multi_agent_no_communication`): not run.
-- Condition C (`permissioned_multi_agent`): not run.
-- Verifier results and communication comparison: unavailable.
-- Stage 15.3 comparability: not evaluated; there are no persisted paired
-  artifacts to reconstruct or compare.
-- In-process portal, Docker, and browser execution: not exercised by this
-  diagnostic.
-- GPU and TPU execution: not available or validated here.
-- Tests: no tests were run for this diagnostic or this documentation update.
+The task-suite loader now normalizes Windows-style fixture separators before
+resolving paths. A permanent regression test loads both base and variant
+fixtures using backslash references, so the same JSON suite works when it is
+moved between Windows and Linux.
 
-The next valid attempt must use the unchanged task, fixture, agents, prompts,
-tools, permissions, 70-turn schedule, model settings, environment setup,
-verifiers, and recording policy. It should run both conditions sequentially
-through `ExperimentRunner` and retain the resulting artifacts before making a
-comparability claim. A GPU-enabled machine may improve inference time, but its
-performance and end-to-end behavior still need direct validation.
+## Experimental status and limitations
 
-## Model asset identity
+- Condition B: not run.
+- Condition C: not run.
+- Paired 70-turn experiment: not executed.
+- Verified B/C task-completion outcomes: none.
+- Verifier comparison and Stage 15.3 comparability verdict: none.
+- Research conclusions about communication or model behavior: none.
+- Kaggle TPU execution: planned, not yet performed.
 
-The configured local files were present during inspection:
+The preflight verifies accelerator selection, model loading and placement, and
+one real parsed and validated action. Passing preflight alone does not run the
+portal task or establish task completion. The full experiment must preserve
+the existing task, fixture, prompts, tools, permissions, environment setup,
+model settings, verifiers, evidence policy, and 70-turn schedule. Review the
+[Stage 16.2 accelerator runbook](STAGE16_ACCELERATOR_RUNBOOK.md) for setup,
+commands, and result handling.
 
-- `models/qwen/model.safetensors` — SHA-256
-  `f47f71177f32bcd101b7573ec9171e6a57f4f4d31148d38e382306f42996874b`
-- `models/qwen/tokenizer.json` — SHA-256
-  `aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4`
-- `configs/model/qwen3_0_6b.json` — SHA-256
-  `7858bf83239baee2ddc0b7ef7b8c5db8004882353d0ecdb097b26269f90075b3`
+## Earlier CPU diagnostic history
 
-The configured generation limit was `max_new_tokens=128`. This is a configured
-per-request limit, not an observed episode-wide token budget. No total
-inference-cost comparison is available.
+Earlier Stage 16 notes recorded one real Qwen3-0.6B CPU generation through the
+runtime, action parser, and action validator. The recorded action was
+`send_message`, with parsing and validation passing; that single turn did not
+exercise message delivery, tool dispatch, an episode, or either B/C condition.
+A later CPU generation was stopped after more than 16 minutes while memory
+use grew. These observations motivated accelerator execution, but do not count
+as an evaluation result.

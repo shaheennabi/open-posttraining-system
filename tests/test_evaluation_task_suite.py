@@ -120,6 +120,25 @@ def test_loader_rejects_fixture_path_traversal(tmp_path):
         load_task_suite(path, default_verifier_registry())
 
 
+def test_loader_accepts_windows_style_fixture_references_on_all_platforms(tmp_path):
+    data = json.loads(SUITE_FILE.read_text(encoding="utf-8"))
+    (tmp_path / "fixtures").mkdir()
+    for source in (ROOT / "evaluation" / "tasks" / "fixtures").glob("*.json"):
+        (tmp_path / "fixtures" / source.name).write_bytes(source.read_bytes())
+    for definition in data["tasks"]:
+        definition["fixture_ref"] = definition["fixture_ref"].replace("/", "\\")
+        for variation in definition["variations"]:
+            if "fixture_ref" in variation:
+                variation["fixture_ref"] = variation["fixture_ref"].replace("/", "\\")
+    path = tmp_path / "suite.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    suite = load_task_suite(path, default_verifier_registry())
+
+    assert len(suite.cases) == 4
+    assert len(suite.variants) == 8
+
+
 def test_loader_rejects_malformed_fixture_and_unknown_recording_flag(tmp_path):
     data = json.loads(SUITE_FILE.read_text(encoding="utf-8"))
     (tmp_path / "fixtures").mkdir()

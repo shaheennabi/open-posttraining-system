@@ -291,7 +291,8 @@ def _variations(value: Any) -> tuple[Mapping[str, Any], ...]:
 
 
 def _fixture_path(base: Path, fixture_ref: str) -> Path:
-    candidate = (base / fixture_ref).resolve()
+    # Suite files may be authored on Windows and then loaded on Linux.
+    candidate = (base / fixture_ref.replace("\\", "/")).resolve()
     root = base.resolve()
     if candidate == root or root not in candidate.parents:
         raise TaskSuiteError(f"fixture reference escapes task-suite directory: {fixture_ref!r}")

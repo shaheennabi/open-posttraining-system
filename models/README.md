@@ -77,14 +77,15 @@ download_model(repo_id="Qwen/Qwen3-0.6B", local_dir=None) retrieves the supporte
 
 resolve_device selects one device and load_model places the parameter tree there. This is single-device placement, not sharding. DeviceSelection.to_dict() provides diagnostic metadata. A successful selection or fake-backend test does not show that a real generation completed; inspect the actual generation result and device placement on the target machine. Cross-device output comparisons are not automated.
 
-The Stage 16 local diagnostic completed one real `Qwen3-0.6B` generation on
-`cpu:0`; parsing and action validation succeeded. It took 188.685 seconds for
-3,545 input and 53 output tokens. This verified one runtime-to-action path,
-not an episode or the paired communication experiment. A subsequent CPU call
-was stopped after more than 16 minutes without returning as memory use rose.
-The [evaluation diagnostic report](../evaluation/stage16_model_pilot.md)
-records the checkpoint and tokenizer hashes and explains what remains
-unverified.
+Earlier Stage 16 notes recorded one real `Qwen3-0.6B` CPU generation through
+the runtime, parser, and action validator. This was a single runtime-to-action
+diagnostic, not an episode or the paired communication experiment. A later CPU
+call was stopped after more than 16 minutes as memory use rose. The user later
+reported a successful Qwen3 model preflight on a Lightning AI Tesla T4; the
+GPU run records are not present here for independent verification. The
+[evaluation progress report](../evaluation/stage16_model_pilot.md) separates
+that report from verified repository artifacts and documents the next Kaggle
+TPU run.
 
 The accelerator pilot entrypoint uses the same backend and can report scalar
 parameter count/dtype and the actual parameter, input, logits, and request-local
