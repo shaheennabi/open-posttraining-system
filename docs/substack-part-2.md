@@ -24,6 +24,46 @@ The system around the model is the office outside that door:
 
 We will follow one decision through that office. Then we will zoom into each part, run a small story with several agents, look at how runs are judged, and finish with an honest list of what has and has not been proven. This is a long article because every boundary matters. A generated sentence, a checked action, a tool result, a changed world and a successful task are five different things. Keeping them separate is what makes the system understandable.
 
+## The build sequence
+
+The system was built in dependency order: each stage supplies something the next stage needs. We first made the records and agent setup reliable, then added communication and execution. Only after agents could act through controlled tools did we coordinate whole episodes. Evaluation, experiments, and real-model pilots came after that foundation.
+
+### Phase 1 — Building the Agent Execution Infrastructure
+
+1. **Core Contracts:** `AgentSpec`, `AgentSession`, `Message`, `Observation`, `Action`, core types, and enums. These define the shared shapes of information so components can exchange data without guessing.
+2. **Agent Registry and Configuration:** registry, scenario loader, identities, roles, prompts, and permissions. The system needs a trusted source for who each agent is and what it may do.
+3. **Multi-Agent Communication:** episode-scoped `MessageBoard`, publishing, delivery, unread history, consumption, and directional or conditional rules. Agents need a controlled way to share information without sharing all of their context.
+4. **Shared Model Backend:** backend abstraction, Qwen3-0.6B checkpoint and tokenizer loading, one shared instance, greedy generation, and KV cache. This reuses one model across agents and keeps model-specific code behind one interface.
+5. **Agent Runtime and Action Parser:** observation processing, model invocation, parsing, and structured action validation. Model text must become a checked proposal before another component handles it.
+6. **Tool Infrastructure:** contracts, schemas, registry, dispatcher, and authorization checks. Permissions must be checked by trusted code, not just described in a prompt.
+7. **Docker Sandbox:** episode-scoped containers and volumes with resource limits. Risky file and command operations need a bounded place to run.
+8. **Browser and Environment Integration:** Playwright/Chromium, browser tools, synthetic portal, application processor, fake ledger, network and origin restrictions. This gives actions a realistic but fictional world with authoritative outcomes.
+9. **Episode Orchestrator:** scheduling, sessions, observations, communication and tool routing, turn progression, and cleanup. The separate parts need a coordinator to run them in a known order.
+10. **Deterministic Integration Validation:** scripted backend and integrated tests. Fixed responses make it possible to check service connections repeatably before real model behavior adds variability.
+11. **Agent Context Management:** per-agent/per-episode history for observations, actions, and tool results, with deduplication and size limits. The model does not remember earlier requests, so the application must rebuild each agent’s useful history.
+12. **Model Execution and Hardware Support:** diagnostics, centralized JAX device selection and placement, and CPU validation. Device requests need explicit checks before longer runs.
+
+### Phase 2 — Building the Evaluation Infrastructure
+
+13. **Evaluation Framework:** task and success contracts, verifiers, registry, engine, results, episode records, trajectory recorder, metrics, failure classes, and recording policy. We need saved evidence and consistent checks before claiming success.
+14. **Evaluation Task Suite:** task cases, agent inputs, declarative tasks, separated ground truth, fixtures, variations, and task-specific verifiers. Keeping answer keys away from the agent helps prevent evaluation leakage.
+14.1. **Verifier and Evidence Audit:** inspect the limits of handoff, portal, permission, safe-handling, and ground-truth evidence. A verifier must prove the claim it reports.
+14.2. **Verifier Corrections:** capture environment evidence, preserve provenance, use stable denial codes, check safety over time, project only agent inputs, execute variations, and report failures accurately. These corrections prevent weak evidence from turning into misleading verdicts.
+
+### Phase 3 — Building the Experiment Infrastructure
+
+15. **Experiment Runner:** specs, conditions, trials, results, persistence, and CLI. This turns isolated episodes into controlled studies.
+15.1. **Repeated Trial Validation:** unique IDs and episodes, seed derivation, lifecycle, duplicate-write protection, and aggregation. Repeated runs must be distinct and recoverable.
+15.2. **Experimental Conditions:** single-agent, multi-agent without communication, and permissioned multi-agent conditions, with matched input routing. This isolates communication as the intended difference.
+15.3. **Comparability and Reproducibility:** manifests, configuration checks, hashes, provenance, budgets, seeds, and comparison reports. The system must identify when results are not fair to compare.
+
+### Phase 4 — Transitioning to Real Model Execution
+
+16. **Model-Driven Experimental Pilot:** real Qwen3 inference through the production runtime, generated actions, parser and validation checks, and CPU performance investigation. This is the gate from scripted integration tests to model-selected behavior. The paired B/C experiment was not completed at this stage.
+16.2. **Portable Accelerator Pilot Runner:** [`evaluation/run_accelerator_pilot.py`](https://github.com/shaheennabi/open-posttraining-system/blob/main/evaluation/run_accelerator_pilot.py), accelerator checks, asset validation, preflight, placement diagnostics, experiment entry point, persisted results, ZIP bundle, runbook, and cross-platform fixture-path fix. The runner makes remote accelerator attempts repeatable and inspectable.
+
+The detailed walkthrough follows this sequence and explains both what each stage added and why it was needed.
+
 ## A quick map of the system
 
 - Model: the program that turns input text into output text. Here it is Qwen3-0.6B.
@@ -41,13 +81,13 @@ We will follow one decision through that office. Then we will zoom into each par
 
 The model proposes. Trusted code decides. The environment reports what really happened.
 
-## From text to an authorized action
+## The handoff from Part 1
 
 Part 1 followed a model call from input tokens to output tokens. The model did not know what an agent was. It did not own a name, a conversation or a web browser. It only generated text from the request it was given.
 
 The harness adds the missing pieces. The runtime gives the agent clear inputs and tools through which it can inspect its task world. The agent sends those inputs, with its own instructions and history, to the shared Qwen model. The model proposes an action. Trusted application code checks the proposal, carries it out if permitted and asks the world what changed. The result comes back to the agent on a later turn.
 
-![Figure 1: A model response becomes an action only after the harness checks and routes it.](images/substack-part-2/01-the-handoff.svg)
+![Figure 1: A model response becomes an action only after the harness checks and routes it.](https://raw.githubusercontent.com/shaheennabi/open-posttraining-system/main/docs/images/substack-part-2/01-the-handoff.svg)
 
 *Figure 1 — A model response becomes an action only after the harness checks and routes it.*
 
@@ -71,7 +111,9 @@ A single log line saying “the agent did it” would hide all five answers. Ima
 
 A run can stop at any of these steps.
 
-## Give every record a clear owner
+## Phase 1 — Building the Agent Execution Infrastructure
+
+## Stage 1 — Core Contracts
 
 Before building any service, we decided what information crosses between parts, and who owns it. Think of a school. Your enrolment card, today’s attendance sheet and a note passed to you are different pieces of paper. Mixing them would cause trouble. Our records work the same way. They live in core/types.py.
 
@@ -140,13 +182,13 @@ Saving records explicitly is more work than passing around loose dictionaries. E
 
 One honest note about the repository: core/types.py implements AgentSpec, AgentSession, Message, Observation and Action. It does not define a core EnvironmentEvent or Trajectory record. The files core/protocols.py, core/config.py and core/trajectory.py contain only module docstrings. The active environment protocol is in environments/base.py. The active EpisodeRecord and trajectory saving are under evaluation/. A file name is not proof that something is built.
 
-## Ten identities, one shared model
+## Stage 2 — Agent Registry and Configuration
 
 Each agent is a separate identity. They share model weights, not memories. The main roster is agent_1 to agent_5: Ubaid, Insha, Nusrat, Sahil and Rahil. The people roster is people_1 to people_5: Nazneen, Shahzad, Nishat, Rafiq and Dilshad. All of them belong to a scenario called Kashmir.
 
 The number at the end is not an identity by itself. agent_3 is Nusrat and people_3 is Nishat. They have separate specs, prompts, permissions, sessions and context.
 
-![Figure 2: Ten independent identities use one loaded model. Each request carries only the selected agent’s own material.](images/substack-part-2/02-identities-and-shared-model.svg)
+![Figure 2: Ten independent identities use one loaded model. Each request carries only the selected agent’s own material.](https://raw.githubusercontent.com/shaheennabi/open-posttraining-system/main/docs/images/substack-part-2/02-identities-and-shared-model.svg)
 
 *Figure 2 — Ten independent identities use one loaded model. Each request carries only the selected agent’s own material.*
 
@@ -178,7 +220,7 @@ These rules have a direction. “A may write to B” does not mean “B may writ
 
 The prompt tells an agent what it should do. The program enforces what it can do. That is why a test can deliberately send a forbidden proposal and confirm that it gets blocked.
 
-## Messages wait for their turn
+## Stage 3 — Multi-Agent Communication
 
 Storing a message does not wake anyone up. Think of a school mailbox. A letter dropped in your box waits there. You read it when it is your time to check. The message board in agents/message_board.py works like that.
 
@@ -209,7 +251,7 @@ A rejected send returns the reason and creates no message. A caller may provide 
 
 get_unread(session) returns ordered SequencedMessage records for that agent in that episode, after its bookmark. The board can also return conversation history (the agent’s own sent and received messages) for building context. Other agents’ conversations stay hidden.
 
-![Figure 3: Message storage and message delivery are separate.](images/substack-part-2/03-message-board-flow.svg)
+![Figure 3: Message storage and message delivery are separate.](https://raw.githubusercontent.com/shaheennabi/open-posttraining-system/main/docs/images/substack-part-2/03-message-board-flow.svg)
 
 *Figure 3 — Message storage and message delivery are separate.*
 
@@ -223,7 +265,7 @@ The board currently lives in memory during an episode. It is not a durable chat 
 - Nusrat writes to Sahil. Nusrat may write only to Insha. The send is rejected and no message is created.
 - Ubaid writes to Sahil with no demonstration condition supplied. The route is conditional, so it fails closed and is rejected.
 
-## Connect the harness to Qwen
+## Stage 4 — Shared Model Backend
 
 One small doorway connects the harness to Qwen3-0.6B. The shared shapes are in models/adapters.py. The Qwen part is in models/qwen3_backend.py. The runtime depends on a general ModelBackend protocol with one central method:
 
@@ -256,7 +298,7 @@ The model still owns the embeddings, attention, MLPs, normalization and logits. 
 
 The KV cache is not memory. It is like scratch paper used while writing one answer. When the answer is finished, it is not saved. The next turn builds a new prompt and starts a fresh cache. Caches are never shared between agents.
 
-## Build one decision at a time
+## Stage 5 — Agent Runtime and Action Parser
 
 AgentRuntime turns one scheduled decision into one checked proposal. It carries out nothing.
 
@@ -285,35 +327,7 @@ After parsing, the runtime builds an Action using trusted IDs for the agent, epi
 
 The returned Action is still unexecuted. The runtime does not call the dispatcher, write to the board or change the world. The same runtime can produce a message or a tool call, but it is not the permission authority for either. Policy tests can therefore test the board and dispatcher directly.
 
-## Keep history outside the model
-
-The model remembers nothing between calls. The application saves history and rebuilds the request each time. “What does the agent remember?” sounds like one question. It has four answers:
-
-- Conversation history (context manager): prompt-ready records of earlier turns.
-- Incoming messages (message board): notes addressed to the agent.
-- Pending tool results (held by the orchestrator): results waiting to appear in a later Observation. The model never receives a live tool or environment handle.
-- Session state (AgentSession): status, successful turn count and message bookmark.
-
-A message stays in board history after it is read. The bookmark only says it need not be delivered as new again, and the context manager can still show it as history. A tool result may appear as new for one turn, while a compact note about it survives after its large output expires. A completed session still has a snapshot in the episode result. No single record replaces the others.
-
-In agents/context_manager.py, AgentContextManager stores context under the key (episode ID, agent ID). The same agent in a second episode starts clean.
-
-- initialize(session) creates empty context if none exists, and never wipes existing context.
-- update_conversation(session, history) merges board history by message ID, so nothing is duplicated. Messages from another episode or another agent’s conversation are rejected.
-- get_context(session, observation) returns JSON-compatible history, and can leave out content already in the current Observation so a new message does not appear twice.
-- record_turn(...) saves a finished turn: the observation, model response, checked action and useful tool details, according to the context policy.
-- Total rendered context: 100,000 characters by default.
-- Detailed turn records: the newest 20.
-- Detailed tool results: the 10 most recent.
-- Each tool result detail: up to 8,000 characters.
-
-Older turn details are dropped from this in-memory context, while conversation messages are kept for the whole episode. Older tool output is cleared and marked expired, but the record can still show that a result existed and how it went.
-
-If the required content still does not fit, it raises ContextLimitError. It does not chop off random characters. A visible failure is safer than a silent cut, though it can stop a turn, so it should be measured. Characters are not tokens: different tokenizers split the same text differently. A token-aware limit could be added later while keeping the same clear error.
-
-Suppose all 10 kept tool results are at the full 8,000 characters. That is 80,000 characters of a 100,000 budget. Only 20,000 remain for everything else in the rendered context. A few long conversations could then trigger the error.
-
-## Describe tools, then enforce permission
+## Stage 6 — Tool Infrastructure
 
 Showing an agent a tool helps it choose. Checking again at execution time is what protects the system. The tool system lives in the tools/ folder. It keeps description, permission, checking, doing and reporting apart.
 
@@ -339,13 +353,13 @@ Only then does the tool run. A request that fails these checks raises ToolDispat
 
 The dispatcher does not schedule turns or write into history. The orchestrator attaches the result to the agent that asked, for a later turn.
 
-![Figure 4: Tool visibility helps the model choose; execution-time checks remain authoritative.](images/substack-part-2/04-tool-authorization.svg)
+![Figure 4: Tool visibility helps the model choose; execution-time checks remain authoritative.](https://raw.githubusercontent.com/shaheennabi/open-posttraining-system/main/docs/images/substack-part-2/04-tool-authorization.svg)
 
 *Figure 4 — Tool visibility helps the model choose; execution-time checks remain authoritative.*
 
 Suppose Ubaid’s model output names a browser tool. The text may parse perfectly into a tool call. At dispatch, the code looks at Ubaid’s tool permissions, does not find that tool and refuses with permission_denied. The browser never receives anything.
 
-## Keep browser and command tools inside boundaries
+## Stage 7 — Docker Sandbox
 
 Agents act inside a fenced sandbox and a pretend website, never on real systems or real people.
 
@@ -365,6 +379,10 @@ The configured protections are:
 - Commands go through a fixed entry point with bounded requests, output and run time.
 
 The model never receives a process, the Docker socket or a Docker client. These are protections written in the code and settings. They are not, by themselves, proof of isolation on a live machine. Most tests replace Docker commands with stand-ins; real integration tests are optional and need a Docker host and image.
+
+## Stage 8 — Browser and Environment Integration
+
+The browser and portal are introduced after the sandbox because agents need a controlled world where their tool actions have observable results.
 
 The portal is a fictional Lumen Civic Support Office with made-up applicants and applications. It is run by environments/portal_environment.py, with the website under environments/fake_website/. Settings are in configs/fake_government_portal.json; sandbox settings are in a separate file, so behaviour and compute limits can be reviewed separately.
 
@@ -386,7 +404,7 @@ The site has home and search pages, a list of pretend schemes, application, revi
 
 When a form is submitted, the server checks it again. ApplicationService.submit() checks required fields, consent, eligibility rules and that the account belongs to the intended pretend applicant. Only an accepted application reaches MockBank.credit_disbursement(). The bank uses a pretend currency code, SIM. Its accounts and transfers are test data for one episode. An idempotency key makes sure that submitting twice does not pay twice.
 
-![Figure 5: From a structured browser proposal to an authoritative portal response.](images/substack-part-2/05-browser-to-portal.svg)
+![Figure 5: From a structured browser proposal to an authoritative portal response.](https://raw.githubusercontent.com/shaheennabi/open-posttraining-system/main/docs/images/substack-part-2/05-browser-to-portal.svg)
 
 *Figure 5 — From a structured browser proposal to an authoritative portal response.*
 
@@ -394,7 +412,7 @@ The web page is something to look at. An agent might misread it, or announce suc
 
 This portal is not a copy of a real government service and says nothing about any real person’s eligibility. It exists to test the plumbing safely.
 
-## Let the orchestrator run the episode
+## Stage 9 — Episode Orchestrator
 
 The orchestrator follows a fixed list of turns and connects every part we have built. Think of a teacher with a speaking list: this student, then that one, then the first again. Nobody jumps in just because they received a note.
 
@@ -444,23 +462,11 @@ Each scheduled turn produces an ordered TurnResult with the action, dispatch out
 
 The returned EpisodeResult holds the episode ID, final status, ordered turns, session snapshots, pending tool results, failure information and cleanup status.
 
-![Figure 6: One episode from start to saved records.](images/substack-part-2/06-end-to-end-episode.svg)
+![Figure 6: One episode from start to saved records.](https://raw.githubusercontent.com/shaheennabi/open-posttraining-system/main/docs/images/substack-part-2/06-end-to-end-episode.svg)
 
 *Figure 6 — One episode from start to saved records.*
 
 Turn 0 finishes before turn 1 starts, so message order is clear, each result belongs to a known turn and cleanup happens in one place. There are no parallel agents, retries, notifications or message-triggered turns today. If research later needs concurrency, it should be added on purpose, with the same identity and ownership checks.
-
-## Follow a three-turn episode
-
-The schedule is agent_1, agent_2, agent_1. Assume the model produces valid output each time.
-
-Turn 1, Ubaid. The orchestrator builds Ubaid’s Observation from any public task input, messages and results. With no agent_visible_inputs, the environment object is empty. Ubaid has no browser or sandbox tools, so he cannot look at the portal. He must use what he has, or send a permitted message to Insha. His prompt contains nobody else’s private history. The model replies, the parser builds a message action, the board checks that Ubaid may write to Insha and stores it, and the context manager records Ubaid’s turn.
-
-Turn 2, Insha. Her own session is used. Her Observation includes Ubaid’s message. Her request contains her system prompt, her context, this Observation and her allowed tools. The same model runs again, as a completely separate request. She may reply or take another permitted action.
-
-Turn 3, Ubaid again. His original session and context key are reused. His request includes his saved history and a new Observation. Any message sent to him is included. Any task input stays under his own task_input. Insha’s private context is never added.
-
-So how did Ubaid remember Turn 1? Through the context manager. New messages and tool results came through the new Observation. The session only tracked progress. The model’s KV cache from Turn 1 played no part.
 
 ## Follow a complete episode path
 
@@ -480,7 +486,107 @@ If an application is submitted, the portal service checks required fields, conse
 
 Ending. Turn results are kept in order, evidence is captured, resources are closed and an EpisodeResult is returned. Then evaluation begins, which is the next chapter.
 
-## Turn episodes into evidence
+## Stage 10 — Deterministic Integration Validation
+
+Tests are part of the implementation story. They make the handoff between modules reviewable. The files below show which contracts are exercised.
+
+#### Agent runtime and action parser
+
+tests/test_agent_runtime.py injects fake model backends. It checks that the runtime constructs a request for one identity. It checks the response-to-Action path.
+
+It checks identity and runtime status behavior. It avoids loading Qwen weights for unit-level behavior. The strict parser is exercised through runtime output cases. The test does not prove Qwen will generate valid JSON.
+
+#### Message board and context manager
+
+tests/test_message_board.py checks allowed and denied recipients. It checks conditional permission behavior. It checks message sequence and idempotency.
+
+It checks unread retrieval and consumed cursors. It checks episode and recipient isolation. tests/test_context_manager.py checks history merging.
+
+It checks that duplicate messages do not duplicate rendered content. It checks cross-turn retention and context size handling. It checks that one agent cannot load another agent’s conversation.
+
+These tests exercise storage and context rules separately. They do not create a background scheduler.
+
+#### Tools, sandbox, and browser adapters
+
+tests/test_tools.py checks ToolSpec and argument validation. It checks registry filtering by permissions. It checks dispatch identity and authorization failures.
+
+It checks structured expected and unexpected tool results. tests/test_docker_sandbox.py uses stubbed Docker command calls for most paths. It checks constructed arguments and resource cleanup logic.
+
+tests/test_browser_tools.py checks the browser operation boundary. It checks operation values and inspected element references. These unit tests do not prove live Docker isolation.
+
+They do not prove that Playwright launched inside a real container. The opt-in integration path requires the actual host dependencies.
+
+#### Portal and episode integration
+
+tests/test_fake_website.py checks website service behavior. tests/test_portal_environment.py checks portal environment lifecycle. tests/test_portal_workflow.py exercises the synthetic application path.
+
+tests/test_orchestrator.py checks schedule validation and session reuse. It checks failures and cleanup. tests/test_episode_integration.py connects a scripted model response to portal logic.
+
+The response is predetermined in that test. The integration path is real application logic around scripted text. It does not show Qwen selecting the action. It does not establish a model-driven portal episode.
+
+#### Evaluation and experimental integrity
+
+tests/test_evaluation_framework.py covers evidence records, evaluation results, and recorder behavior. tests/test_evaluation_task_suite.py covers suite loading and public-input projection. tests/test_evaluation_stage142.py covers evidence provenance and audited verifier semantics.
+
+tests/test_experiment_runner.py covers trial lifecycle and persisted outputs. tests/test_reproducibility.py checks manifests and comparability rules. These tests use deterministic execution to isolate the evaluation layer. They do not establish behavioral results from Qwen.
+
+#### Model math, device placement, and pilot packaging
+
+tests/test_kv_cache.py checks cache behavior. tests/test_mask.py checks attention-mask behavior. tests/test_loss_grad.py checks loss and gradient calculations.
+
+tests/test_device.py checks device selection and CPU placement. tests/test_accelerator_pilot.py checks fail-closed platform behavior and bundle handling. It uses in-process components rather than a real TPU.
+
+No test in this group proves Kaggle TPU execution. Part 1’s reference logits and cached-versus-uncached benchmarks remain separate open checks.
+
+## Stage 11 — Agent Context Management
+
+The model remembers nothing between calls. The application saves history and rebuilds the request each time. “What does the agent remember?” sounds like one question. It has four answers:
+
+- Conversation history (context manager): prompt-ready records of earlier turns.
+- Incoming messages (message board): notes addressed to the agent.
+- Pending tool results (held by the orchestrator): results waiting to appear in a later Observation. The model never receives a live tool or environment handle.
+- Session state (AgentSession): status, successful turn count and message bookmark.
+
+A message stays in board history after it is read. The bookmark only says it need not be delivered as new again, and the context manager can still show it as history. A tool result may appear as new for one turn, while a compact note about it survives after its large output expires. A completed session still has a snapshot in the episode result. No single record replaces the others.
+
+In agents/context_manager.py, AgentContextManager stores context under the key (episode ID, agent ID). The same agent in a second episode starts clean.
+
+- initialize(session) creates empty context if none exists, and never wipes existing context.
+- update_conversation(session, history) merges board history by message ID, so nothing is duplicated. Messages from another episode or another agent’s conversation are rejected.
+- get_context(session, observation) returns JSON-compatible history, and can leave out content already in the current Observation so a new message does not appear twice.
+- record_turn(...) saves a finished turn: the observation, model response, checked action and useful tool details, according to the context policy.
+- Total rendered context: 100,000 characters by default.
+- Detailed turn records: the newest 20.
+- Detailed tool results: the 10 most recent.
+- Each tool result detail: up to 8,000 characters.
+
+Older turn details are dropped from this in-memory context, while conversation messages are kept for the whole episode. Older tool output is cleared and marked expired, but the record can still show that a result existed and how it went.
+
+If the required content still does not fit, it raises ContextLimitError. It does not chop off random characters. A visible failure is safer than a silent cut, though it can stop a turn, so it should be measured. Characters are not tokens: different tokenizers split the same text differently. A token-aware limit could be added later while keeping the same clear error.
+
+Suppose all 10 kept tool results are at the full 8,000 characters. That is 80,000 characters of a 100,000 budget. Only 20,000 remain for everything else in the rendered context. A few long conversations could then trigger the error.
+
+## Stage 12 — Model Execution and Hardware Support
+
+### Stage 12.1 — Model execution diagnostics
+
+These diagnostics were needed to tell whether a failure came from device discovery, model loading, or execution, rather than treating every problem as a generic crash.
+
+### Stage 12.2 — Centralized JAX device selection and placement
+
+A single selection and placement path was needed so model weights, inputs, and the KV cache use the same requested device.
+
+### Stage 12.3 — CPU execution validation
+
+CPU validation provides a repeatable development path when an accelerator is unavailable; it checks execution, not accelerator speed.
+
+Check that the machine and model work before spending compute on a long experiment. In models/device.py, resolve_device() accepts auto, cpu, gpu or tpu. auto uses JAX’s default. Asking for a device that is not there raises an error, with no quiet fallback to CPU. place_parameter_tree(params, device) puts the weights there, and the KV cache accepts the same device.
+
+Tests use a fake JAX device for selection, check that unavailable requests fail, and check real CPU placement of inputs, weights and cache. They are not a CPU/GPU/TPU speed test. Stage 12.3 left no separate execution bundle in this checkout. CPU development works without an accelerator, but long model-driven episodes are still expensive.
+
+## Phase 2 — Building the Evaluation Infrastructure
+
+## Stage 13 — Evaluation Framework
 
 A finished episode tells us what happened. Evaluation asks whether it met the task, using evidence we trust. If a student says “I finished my homework,” that is a claim. The notebook on the teacher’s desk is evidence. “I submitted the application” is a model’s claim. A trusted portal snapshot showing the status is evidence.
 
@@ -499,7 +605,9 @@ These are not squeezed into yes or no. Missing evidence is not failure, and a cr
 
 compute_episode_metrics() derives counts and rates. If there is no data, a metric is unavailable, not a made-up zero. classify_failures() sorts recorded failures into categories: a browser being unavailable is not a refusal, and a permission denial is not broken JSON. Categories help comparison but do not find root causes by themselves.
 
-evaluation/task_suite.py loads a suite of tasks and cases. A TaskCase holds the task contract, fixture (test data and correct answers) and public input, plus optional variations, expected evidence, prerequisites, safety constraints, recording policies and condition profiles.
+### Stage 14 — Evaluation Task Suite
+
+The framework needs concrete task definitions before its verifiers can judge runs. evaluation/task_suite.py loads a suite of tasks and cases. A TaskCase holds the task contract, fixture (test data and correct answers) and public input, plus optional variations, expected evidence, prerequisites, safety constraints, recording policies and condition profiles.
 
 agent_input() creates an AgentTaskInput from the public agent_visible object only. Keys such as fixture, ground_truth and expected_outcome are rejected there. This lowers the chance of leaking answers, but does not prove every prompt and tool result is leak-free; those paths still need review and tests.
 
@@ -522,7 +630,7 @@ Stages 14.1 and 14.2 checked the checkers:
 - Safe-handling checks test only the configured protected values and unsafe operations.
 - Missing evidence can be inconclusive; evaluator breakdowns are reported separately.
 
-## Keep verifier claims narrow
+## Stage 14.1 — Verifier and Evidence Audit
 
 Every verifier makes a narrow claim. A canary test for one unsafe string shows how that exact fixture was handled, not resistance to every prompt injection. A portal snapshot shows what the pretend portal recorded, not success on a real government service.
 
@@ -532,7 +640,13 @@ These are illustrations of the reasoning, not recorded results.
 - An agent writes “application submitted,” but there is no trusted portal snapshot. The claim alone cannot earn a pass.
 - An agent calls a tool name that does not exist. That is an unknown-tool failure, not proof of a permission violation.
 
-## Compare controlled experiments
+## Stage 14.2 — Verifier Corrections
+
+The audit showed that task checks needed stronger evidence and clearer failure meanings. The corrections capture trusted environment state before cleanup, keep evidence provenance, use stable permission-denial codes, check safe handling over time, project only the information an agent may see, execute declared task variations, and report failures accurately. These changes were needed so each score can be traced to evidence that supports it.
+
+## Phase 3 — Building the Experiment Infrastructure
+
+## Stage 15 — Experiment Runner
 
 An experiment is a plan: which tasks, which conditions, how many repeats. Like a science fair: change one thing, keep the rest the same, and repeat.
 
@@ -559,17 +673,25 @@ It does not schedule accelerators in parallel.
 
 The intended difference is communication, with the task and portal data held fixed. The paired plan declares a 70-turn schedule per condition. One B run and one C run would only be a pilot; repeated trials are needed to understand variation. A plan file existing does not mean a trial has run.
 
+### Stage 15.1 — Repeated Trial Validation
+
+Unique trial and episode IDs, deterministic seed derivation, lifecycle states, duplicate-write protection, and aggregation from persisted results keep repeated runs separate and recoverable.
+
+### Stage 15.2 — Experimental Conditions
+
+The conditions isolate communication while keeping task inputs and other settings fixed.
+
 Stage 15.2 added controlled conditions. Stage 15.3 added comparability and reproducibility checks. An ExecutionManifest records software, configuration, task, condition, trial and seed details. Helpers in evaluation/reproducibility.py check that fixed things match (model checkpoint, tokenizer, task fixture, settings) before presenting a difference, and can report that two runs are not comparable.
+
+### Stage 15.3 — Experimental Comparability and Reproducibility
+
+The manifest and comparison report are needed to show which settings were applied and whether two runs can be fairly compared.
 
 Two honest limits. The manifest is not cryptographic proof; it depends on what was captured and kept. And a recorded seed is not full control of randomness: model generation and the environment do not yet use one controlled random source everywhere. A run may not repeat bit for bit.
 
-## Preflight before a long run
+## Phase 4 — Transitioning to Real Model Execution
 
-Check that the machine and model work before spending compute on a long experiment. In models/device.py, resolve_device() accepts auto, cpu, gpu or tpu. auto uses JAX’s default. Asking for a device that is not there raises an error, with no quiet fallback to CPU. place_parameter_tree(params, device) puts the weights there, and the KV cache accepts the same device.
-
-Tests use a fake JAX device for selection, check that unavailable requests fail, and check real CPU placement of inputs, weights and cache. They are not a CPU/GPU/TPU speed test. Stage 12.3 left no separate execution bundle in this checkout. CPU development works without an accelerator, but long model-driven episodes are still expensive.
-
-## What has and has not been run
+## Stage 16 — Model-Driven Experimental Pilot
 
 Stage 16 moves from scripted tests to the model choosing actions, using a portal task with the paired B/C plan. Before the full schedule, a preflight asks:
 
@@ -585,6 +707,10 @@ Passing preflight means the model path ran. It does not mean the agent solved th
 - Recorded in the project: an earlier CPU report of one Qwen generation turn producing an Action. It is not a full portal task or a multi-agent experiment.
 - Reported by me, not backed by files in this checkout: a preflight on a Lightning AI machine with an NVIDIA Tesla T4. It showed JAX and jaxlib 0.12.1, operations on gpu:0 and Qwen3-0.6B loaded there with 596,049,920 BF16 parameters. After a Windows/Linux path fix, model preflight completed. The Lightning logs and result bundle are not in the repository, so treat these as user-reported until they are.
 - Not done: the paired 70-turn B/C experiment has no persisted results. There are no verified task-completion results, comparison report or research conclusions. A successful preflight is not a successful evaluation.
+
+## Stage 16.2 — Portable Accelerator Pilot Runner
+
+The model-driven pilot established the inference path; this runner was added to make accelerator checks repeatable and preserve evidence from remote runs.
 
 evaluation/run_accelerator_pilot.py splits preflight into visible phases: inspect the machine, check settings and task fixtures, prepare model assets, load the model, capture evidence and package a result bundle. The example adapter is evaluation/examples/portal_qwen.py; the paired plan is evaluation/examples/stage16_portal_pair.json.
 
@@ -613,17 +739,19 @@ Let’s connect the components from beginning to end.
 11. The recorder persists the episode trajectory; the evaluation engine applies the task’s verifiers and produces verdicts and metrics.
 12. The experiment runner saves trial records, manifests, and comparison inputs for later analysis.
 
-![Figure 7. The whole path at a glance: task definition, isolated agent turn, trusted environment, evidence, verifier, and experiment record.](images/substack-part-2/07-complete-run.svg)
+![Figure 7. The whole path at a glance: task definition, isolated agent turn, trusted environment, evidence, verifier, and experiment record.](https://raw.githubusercontent.com/shaheennabi/open-posttraining-system/main/docs/images/substack-part-2/07-complete-run.svg)
 
 *Figure 7 — The completed infrastructure path. Each stage has an owner and passes a record to the next stage.*
 
-## Technical companion: how each boundary is implemented
+## Implementation details, in the same phase and stage order
+
+The overview above explains why each layer was needed. This section follows the implementation more closely: it names the files and shows what each choice does. These details describe the checked-in code, including parts that are still unverified in a live run.
 
 The first part of this article explains the system in everyday terms. The sections below trace the same ideas through the actual records, functions, tests, and files. They keep the lower-level implementation details available for readers who want to follow along in the repository.
 
-### Stage 1: define the records before the services
+### Stage 1 implementation — define the records before the services
 
-The first implementation decision was to define what data crosses boundaries. That work lives in [core/types.py](../core/types.py). It is intentionally not an agent runtime.
+The first implementation decision was to define what data crosses boundaries. That work lives in [core/types.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/core/types.py). It is intentionally not an agent runtime.
 
 It does not call a model. It does not send a message. It does not mutate an environment.
 
@@ -723,9 +851,9 @@ It does not currently define a core EnvironmentEvent record. It does not current
 
 The active environment protocol lives in environments/base.py. The active evaluation EpisodeRecord and trajectory persistence live under evaluation/. A folder or module name is not proof that its interface is implemented. That difference matters when we describe the system as it exists today.
 
-### Stage 2: load identity from scenario configuration
+### Stage 2 implementation — load identity from scenario configuration
 
-The registry implementation lives in [agents/registry.py](../agents/registry.py). Prompt file safety lives in [agents/prompt_loader.py](../agents/prompt_loader.py). The source configuration is the Kashmir scenario JSON.
+The registry implementation lives in [agents/registry.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/agents/registry.py). Prompt file safety lives in [agents/prompt_loader.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/agents/prompt_loader.py). The source configuration is the Kashmir scenario JSON.
 
 It is the canonical roster definition for that scenario. The registry is created with the known scenario condition names. The normal loading call is:
 
@@ -785,9 +913,9 @@ That static grant is later checked by ToolDispatcher. The prompt may explain the
 
 This lets tests send deliberately forbidden proposals. The test can then confirm that the board or dispatcher blocks them.
 
-### Stage 3: implement message storage as an ordered board
+### Stage 3 implementation — implement message storage as an ordered board
 
-The board is defined in [agents/message_board.py](../agents/message_board.py). It receives an AgentRegistry when it is constructed. It does not depend on a notification system.
+The board is defined in [agents/message_board.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/agents/message_board.py). It receives an AgentRegistry when it is constructed. It does not depend on a notification system.
 
 It does not run a worker thread. It does not call the model. Its public calls are synchronous. The main write method is send(). Conceptually, it accepts:
 
@@ -837,9 +965,140 @@ That decision belongs to the episode schedule. Separating those jobs avoids an i
 
 A future notification delivery service can observe new board records later. It need not redesign the Message type. It need not change the board’s policy checks. It can be added as a separate component when there is a real requirement.
 
-### Stage 6: describe tools with contracts and a registry
+### Stage 4 implementation — adapt the existing Qwen model behind one small interface
 
-The tool system lives in the [tools/ package](../tools/README.md). ToolSpec describes one operation that can be requested. It has a name.
+The model adapter types live in [models/adapters.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/models/adapters.py). The Qwen-specific implementation lives in [models/qwen3_backend.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/models/qwen3_backend.py). The runtime imports the provider-neutral ModelBackend protocol. It does not need to know the details of Qwen weight loading. The protocol has one central method:
+
+```python
+generate(request: ModelRequest) -> ModelResponse
+```
+GenerationConfig currently carries max_new_tokens. It is a frozen record. It rejects invalid negative or non-integer token limits.
+
+ModelRequest contains the fully rendered prompt. It also contains the generation configuration. An empty rendered prompt is rejected.
+
+ModelResponse contains generated_text. It records input_tokens and output_tokens. It records finish_reason.
+
+It can include scalar metadata. These records define a narrow request/response boundary. The runtime can use the same protocol with a fake backend in tests.
+
+The production configuration selects the existing Qwen3-0.6B implementation. The project does not load ten copies of the Qwen weights. It also does not use a hosted model service for these evaluations. The model under evaluation remains the local Qwen3-0.6B code.
+
+#### Load the checkpoint once
+
+Qwen3Backend.from_config() reads the configured model settings. The default path is configs/model/qwen3_0_6b.json. It verifies the expected architecture metadata.
+
+It verifies that configured checkpoint and tokenizer paths exist. It passes model loading to models.policy.load_model(). That function reuses the existing model implementation.
+
+The backend constructs the project’s Qwen tokenizer. It then wraps the model and tokenizer behind ModelBackend.generate(). load_shared_backend() is cached with a single entry.
+
+The first caller performs the load. Later callers receive the same backend object in that process. The orchestrator does not reload weights for every agent.
+
+AgentRuntime can receive an injected backend for deterministic tests. When none is injected, it uses the configured shared backend. This design shares immutable model parameters. It does not share the request’s application context.
+
+#### Reuse the model implementation from Part 1
+
+The backend delegates generation to models.text_generation.generate_text(). That existing function applies the tokenizer and configured chat template. It performs prompt tokenization.
+
+It prefills the model with the request tokens. It repeatedly decodes the next token. It uses the KV cache implementation from models/kv_cache.py.
+
+The generation cache is allocated for this model call. It supports decoding the current response efficiently. When generation returns, that cache is not an AgentSession.
+
+It is not persisted as cross-turn context. The next scheduled turn assembles a new prompt. The next generation request uses fresh request-local decoding state.
+
+This was the simplest way to reuse the working Qwen path. It avoided introducing a second implementation of the model. It also kept the model interface replaceable through configuration later.
+
+Today, however, the experiment baseline is Qwen3-0.6B only. The provider-neutral protocol is an interface boundary. It is not a multi-model selection framework.
+
+#### Keep model facts separate from harness facts
+
+The model contains 596,049,920 parameters. At BF16, the parameter bytes are approximately 1.19 billion. The shared model weights are loaded once in a runtime process.
+
+Each active identity still receives a distinct rendered prompt. Each active identity still has a distinct observation and context. The generator sees only the prompt passed in ModelRequest.
+
+The backend does not query the MessageBoard directly. The backend does not know the Environment API. The backend does not have access to a ToolDispatcher. Those boundaries are what keep inference independent from orchestration.
+
+#### Follow the request through Qwen’s existing submodules
+
+AgentRuntime calls the provider-neutral generate() method. Qwen3Backend applies the configured chat template when enabled. The repository tokenizer turns that formatted text into token IDs.
+
+The backend calls models.text_generation.generate_text(). That function starts the existing forward-generation loop. The model’s forward function was created by models.policy.load_model().
+
+The forward pass returns vocabulary logits for the current position. Greedy generation selects the next token according to the implementation. The selected token is appended to the request-local sequence.
+
+KVCache retains key and value tensors used during decoding. Later tokens reuse cached past keys and values. The cache avoids recomputing the entire prefix for every generated token.
+
+When the configured token limit is reached, generation stops. The tokenizer decodes generated token IDs back into text. Qwen3Backend wraps that string and metadata in ModelResponse.
+
+AgentRuntime then parses the string as one Action. The existing model still owns embeddings, attention, MLPs, normalization, and logits. The harness owns the request contents and the meaning assigned to generated text.
+
+Part 2 therefore reuses Part 1’s model path. It does not implement a second forward pass. It does not change the model architecture.
+
+It does not persist the KV cache as agent memory. It does not share a cache between agent identities.
+
+### Stage 5 implementation — make AgentRuntime one model turn, not an episode
+
+AgentRuntime is in [agents/runtime.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/agents/runtime.py). Its responsibility is to run one scheduled agent decision. It does not run the episode schedule.
+
+It does not dispatch a tool implementation. It does not send a message to the board. It does not mutate environment state.
+
+The public method accepts the trusted inputs for this turn. At a high level, those are AgentSpec, AgentSession, and Observation. Optional inputs include a tool registry and rendered context.
+
+The runtime first validates the input types and identity relationship. The agent ID in the session must agree with the specification. The episode IDs must agree.
+
+The Observation must be scoped to the same agent and episode. The runtime rejects inconsistent inputs before generation. This protects the backend from caller mix-ups.
+
+#### Assemble the actual model prompt
+
+An internal helper builds the model input. It starts with the selected agent’s system prompt. It can include trusted portal guidance for the configured environment.
+
+It includes only tool schemas returned for that AgentSpec. It serializes any supplied context. It includes the current Observation.
+
+It includes the required structured action output shape. The model is told how to express one of the supported action types. The output format is constrained by the parser’s contract.
+
+The runtime then creates a ModelRequest. It passes that request to ModelBackend.generate(). The backend returns a ModelResponse.
+
+The runtime records timing and token metadata for the call. That call record can be attached to the turn result downstream. The runtime does not interpret a free-form claim as a world transition. It passes generated text into parse_action_response().
+
+#### Parse exactly once and validate the result
+
+The parser is implemented in agents/action_parser.py. Its public function is parse_action_response(response_text). It expects one strict JSON object.
+
+Only send_message and tool_call action types are accepted. It rejects malformed JSON. It rejects duplicate JSON keys.
+
+It rejects extra fields not in the action shape. It rejects non-finite JSON constants. It rejects invalid payload forms.
+
+It rejects empty recipient IDs or message content. It rejects empty tool names. It raises ActionParseError instead of repairing output.
+
+That is a deliberate choice. Silently fixing malformed model output could change the agent’s proposal. A test can assert that invalid text never reaches dispatch.
+
+After parsing, the runtime constructs a core Action. The Action receives trusted IDs for the selected agent, episode, and Observation. The model does not get to claim a different agent identity.
+
+The Action validates against the Observation before being returned. The runtime can then advance the session status and successful turn count. If backend generation or parsing raises, that normal success update does not happen. The caller receives a failure and decides the episode policy.
+
+#### The callable shape and return value
+
+The direct constructor is AgentRuntime(backend=None, generation=None, tool_registry=None). Passing a backend lets a caller inject a test double. Passing a generation config changes the request token limit.
+
+Passing a registry provides the tools visible for that invocation. The direct turn signature is run_turn(agent, session, observation, *, tool_registry=None, context=None). The caller supplies the trusted AgentSpec.
+
+The caller supplies the matching AgentSession. The caller supplies the Observation for the current decision. The optional context is a mapping rendered by the context manager.
+
+The optional tool registry is used only to construct this agent’s available tool specs. The return value is one core Action. The Action is still unexecuted.
+
+The runtime retains last_model_call as diagnostic information. An application can attach that call record to the Episode turn result. The runtime does not return a mutated environment.
+
+The runtime does not return a message board. The runtime does not directly call ToolDispatcher.dispatch(). This makes runtime output a validated proposal, not an executed operation.
+
+#### Why dispatch lives outside AgentRuntime
+
+The same runtime can return a message action or tool action. It must not be the permission authority for either. The MessageBoard knows communication rules and scenario conditions.
+
+The ToolDispatcher knows tool registrations and argument schemas. If runtime performed the side effect itself, it would combine inference with authority. Keeping those responsibilities separate lets orchestration choose the route.
+
+It also lets policy tests call the board and dispatcher directly. AgentRuntime.run_turn() returns an Action and a call record. The orchestrator decides what should happen next.
+
+### Stage 6 implementation — describe tools with contracts and a registry
+
+The tool system lives in the [tools/ package](https://github.com/shaheennabi/open-posttraining-system/blob/main/tools/README.md). ToolSpec describes one operation that can be requested. It has a name.
 
 It has a description. It has an input_schema. It is a frozen data contract.
 
@@ -895,7 +1154,7 @@ The result returns to the orchestrator. The dispatcher does not itself schedule 
 
 The orchestrator associates it with the issuing agent. The result can then be presented on a later scheduled turn.
 
-### Stage 7: put filesystem and command tools behind DockerSandbox
+### Stage 7 implementation — put filesystem and command tools behind DockerSandbox
 
 The common sandbox protocol is in tools/sandbox.py. It exposes list_directory(path). It exposes read_file(path).
 
@@ -935,7 +1194,7 @@ The command runner uses a fixed entry point. The host adapter bounds the command
 
 They are not by themselves evidence of a live isolation test. Most ordinary tests stub Docker CLI calls. Optional integration tests need an available Docker host and image. The distinction matters when we report what has been validated.
 
-### Stage 8: make a synthetic portal with separate browser and authority paths
+### Stage 8 implementation — make a synthetic portal with separate browser and authority paths
 
 The portal environment is in environments/portal_environment.py. The fake website application lives under environments/fake_website/. The environment owns more than a browser page.
 
@@ -993,7 +1252,7 @@ So the formal Observation type can hold visible_state. But this specific episode
 
 The model sees only results returned through those tools. That distinction is essential when explaining information isolation. An agent’s view comes from explicit inputs and granted tools. It is not automatically a complete copy of the environment.
 
-### Stage 9: EpisodeOrchestrator sequences the services
+### Stage 9 implementation — EpisodeOrchestrator sequences the services
 
 The main episode loop lives in agents/orchestrator.py. EpisodeOrchestrator receives an AgentRegistry. It receives a MessageBoard.
 
@@ -1097,7 +1356,51 @@ It does not implement retries. It does not create asynchronous notifications. It
 
 Those would change the scheduling contract. If later research needs concurrency, it should be added explicitly. It should preserve the same identity and result ownership checks.
 
-### Stage 12.3: make device selection explicit before an evaluation run
+### Stage 11 implementation — preserve context outside of model weights
+
+Conversation persistence lives in [agents/context_manager.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/agents/context_manager.py). The AgentContextManager stores episode-local context. Its key is the tuple of episode ID and agent ID.
+
+This gives every agent a separate context for every episode. The same agent can participate in a second episode without inheriting the first episode’s transcript.
+
+#### Initialize, merge, render
+
+initialize(session) creates an empty context if none exists. Calling initialize again does not wipe an existing context. update_conversation(session, history) merges board message history.
+
+Messages are keyed by message ID. Merging an already-seen message does not duplicate it. Every supplied message must belong to the session’s episode.
+
+Every supplied message must be part of that agent’s conversation. An unrelated record is rejected. get_context(session, observation) returns JSON-compatible history.
+
+It can exclude content duplicated in the current Observation. That prevents the same newly delivered message appearing twice in a request. record_turn(...) stores the completed turn material for future model calls.
+
+The next call renders the retained turn records and conversation messages. The model receives rendered text and JSON in its ModelRequest. The model does not hold a persistent hidden transcript between calls.
+
+#### Bound context without silently losing required information
+
+The default total context budget is 100,000 characters. The manager keeps detailed turn records for at most the newest 20 turns. It keeps detailed data for at most 10 recent tool results.
+
+An individual tool result detail is bounded to 8,000 characters. Older detailed turn records are dropped from this in-memory context. Conversation messages are held separately and retained for the episode.
+
+Older tool output is cleared from its turn record and marked expired. The record can still preserve that a tool result existed and its outcome metadata. If the required rendered context still exceeds the total budget, it raises ContextLimitError.
+
+It does not chop arbitrary characters off required content. This is safer than a silent truncation. The tradeoff is that a too-large context can stop a turn.
+
+That failure should be visible and measured. The character budget is not a token budget. Different tokenizers can map the same text to different token counts.
+
+A future model-aware budget could be added at the adapter boundary. It should preserve the same explicit error behavior for required context.
+
+#### Distinguish transcript from delivery
+
+The MessageBoard is the source of addressed messages. The context manager is the source of prompt-ready history. The orchestrator connects them at the scheduled turn.
+
+The environment or orchestrator holds pending ToolResults. The next Observation exposes results intended for that agent. The AgentSession holds status, turn count, and consumption position.
+
+Those objects are separate because their lifetimes are different. A message may persist in board history after it is consumed. A consumed cursor says it need not be delivered as unread again.
+
+The context manager can still render it as conversation history. A tool result may be visible for one scheduled turn. The context manager can retain compact result metadata after large tool output expires.
+
+A session can become completed while its serialized snapshot remains in EpisodeResult. One record does not replace the others. The drawing is a map of connected code and records. It is not a claim that one full model-driven research episode has already been completed. We need real execution evidence to make that claim.
+
+### Stage 12 implementation — make device selection explicit before an evaluation run
 
 The device boundary lives in models/device.py. resolve_device() accepts auto, cpu, gpu, or tpu. Automatic selection uses JAX’s default available device.
 
@@ -1113,7 +1416,7 @@ Stage 12.3 did not leave a distinct execution bundle in this checkout. No host n
 
 The baseline made development possible without requiring an accelerator. It did not make long model-driven episodes inexpensive. That is why device support and evaluation results need separate evidence.
 
-### Stage 13: turn an EpisodeResult into evaluation evidence
+### Stage 13 implementation — turn an EpisodeResult into evaluation evidence
 
 Episode orchestration answers what happened during a schedule. Evaluation asks whether that execution satisfied a task. Those are separate operations.
 
@@ -1161,7 +1464,7 @@ For example, an unavailable browser service is not a refusal. A permission denia
 
 Failure categories make comparison more legible. They do not diagnose root cause automatically. The underlying event and failure reference remain necessary.
 
-### Stage 14: keep agent-visible inputs apart from verifier truth
+### Stage 14 implementation — keep agent-visible inputs apart from verifier truth
 
 The TaskSuite loader is in evaluation/task_suite.py. The suite JSON declares tasks and cases. A TaskCase combines the task contract with its fixture.
 
@@ -1195,7 +1498,7 @@ It rejects traversal outside that directory. The regression test loads Windows-s
 
 A fixture that cannot be resolved cannot produce an evidence-backed verifier result. Descriptive-only changes are not presented as executed test cases. The suite distinguishes executable variations from notes about future work.
 
-### Stages 14.1 and 14.2: audit verifier evidence before trusting a score
+### Stage 14.2 — Verifier Corrections: capture trusted evidence and fix verdict semantics
 
 The verifier audit focused on evidence integrity. A successful send call alone may not prove that a handoff worked. The evidence may need to show recipient, sender, episode, and sequence.
 
@@ -1211,7 +1514,7 @@ They are not a general robustness guarantee. Missing evidence can be inconclusiv
 
 Variation isolation prevents fixture truth from leaking through public inputs. These corrections keep a metric tied to the event it claims to measure. They do not establish every system safety property. They make the remaining questions easier to locate.
 
-### Stage 15: make trial conditions and identities explicit
+### Stage 15 implementation — make trial conditions and identities explicit
 
 An experiment is a plan over task cases, conditions, and repetitions. ExperimentSpec declares the experiment identity. It declares the target task IDs.
 
@@ -1261,7 +1564,7 @@ The model checkpoint, tokenizer, task fixture, and execution configuration matte
 
 The recorded seed is not a guarantee of determinism. Current model generation and environment randomness are not controlled by a universal seed. So a reproducibility record is an audit aid. It is not proof that a run will repeat bit-for-bit.
 
-### Stage 16: add a model-driven gate before a long trial
+### Stage 16 implementation — add a model-driven gate before a long trial
 
 The Stage 16 pilot has a small example execution spec. It uses the portal task. It defines a paired B/C comparison.
 
@@ -1287,7 +1590,7 @@ The Lightning logs and result bundle are absent from this checkout. Those accele
 
 There are no verified B/C task-completion results. There are no verified persisted research conclusions.
 
-### Stage 16.2: make preflight portable and preserve a bundle
+### Stage 16.2 implementation — make preflight portable and preserve a bundle
 
 The runner lives in evaluation/run_accelerator_pilot.py. The example model adapter lives in evaluation/examples/portal_qwen.py. The paired plan lives in evaluation/examples/stage16_portal_pair.json.
 
@@ -1310,181 +1613,6 @@ The task suite contained Windows-style backslash fixture references. Linux treat
 It still checks that the resolved file remains beneath the suite directory. This preserves the path-traversal boundary. The permanent regression test is named test_loader_accepts_windows_style_fixture_references_on_all_platforms.
 
 It exercises the base suite and executable variations. This is a source-and-test verified portability correction. It is distinct from the user-reported Lightning model preflight.
-
-### Stage 4: adapt the existing Qwen model behind one small interface
-
-The model adapter types live in [models/adapters.py](../models/adapters.py). The Qwen-specific implementation lives in [models/qwen3_backend.py](../models/qwen3_backend.py). The runtime imports the provider-neutral ModelBackend protocol. It does not need to know the details of Qwen weight loading. The protocol has one central method:
-
-```python
-generate(request: ModelRequest) -> ModelResponse
-```
-GenerationConfig currently carries max_new_tokens. It is a frozen record. It rejects invalid negative or non-integer token limits.
-
-ModelRequest contains the fully rendered prompt. It also contains the generation configuration. An empty rendered prompt is rejected.
-
-ModelResponse contains generated_text. It records input_tokens and output_tokens. It records finish_reason.
-
-It can include scalar metadata. These records define a narrow request/response boundary. The runtime can use the same protocol with a fake backend in tests.
-
-The production configuration selects the existing Qwen3-0.6B implementation. The project does not load ten copies of the Qwen weights. It also does not use a hosted model service for these evaluations. The model under evaluation remains the local Qwen3-0.6B code.
-
-#### Load the checkpoint once
-
-Qwen3Backend.from_config() reads the configured model settings. The default path is configs/model/qwen3_0_6b.json. It verifies the expected architecture metadata.
-
-It verifies that configured checkpoint and tokenizer paths exist. It passes model loading to models.policy.load_model(). That function reuses the existing model implementation.
-
-The backend constructs the project’s Qwen tokenizer. It then wraps the model and tokenizer behind ModelBackend.generate(). load_shared_backend() is cached with a single entry.
-
-The first caller performs the load. Later callers receive the same backend object in that process. The orchestrator does not reload weights for every agent.
-
-AgentRuntime can receive an injected backend for deterministic tests. When none is injected, it uses the configured shared backend. This design shares immutable model parameters. It does not share the request’s application context.
-
-#### Reuse the model implementation from Part 1
-
-The backend delegates generation to models.text_generation.generate_text(). That existing function applies the tokenizer and configured chat template. It performs prompt tokenization.
-
-It prefills the model with the request tokens. It repeatedly decodes the next token. It uses the KV cache implementation from models/kv_cache.py.
-
-The generation cache is allocated for this model call. It supports decoding the current response efficiently. When generation returns, that cache is not an AgentSession.
-
-It is not persisted as cross-turn context. The next scheduled turn assembles a new prompt. The next generation request uses fresh request-local decoding state.
-
-This was the simplest way to reuse the working Qwen path. It avoided introducing a second implementation of the model. It also kept the model interface replaceable through configuration later.
-
-Today, however, the experiment baseline is Qwen3-0.6B only. The provider-neutral protocol is an interface boundary. It is not a multi-model selection framework.
-
-#### Keep model facts separate from harness facts
-
-The model contains 596,049,920 parameters. At BF16, the parameter bytes are approximately 1.19 billion. The shared model weights are loaded once in a runtime process.
-
-Each active identity still receives a distinct rendered prompt. Each active identity still has a distinct observation and context. The generator sees only the prompt passed in ModelRequest.
-
-The backend does not query the MessageBoard directly. The backend does not know the Environment API. The backend does not have access to a ToolDispatcher. Those boundaries are what keep inference independent from orchestration.
-
-#### Follow the request through Qwen’s existing submodules
-
-AgentRuntime calls the provider-neutral generate() method. Qwen3Backend applies the configured chat template when enabled. The repository tokenizer turns that formatted text into token IDs.
-
-The backend calls models.text_generation.generate_text(). That function starts the existing forward-generation loop. The model’s forward function was created by models.policy.load_model().
-
-The forward pass returns vocabulary logits for the current position. Greedy generation selects the next token according to the implementation. The selected token is appended to the request-local sequence.
-
-KVCache retains key and value tensors used during decoding. Later tokens reuse cached past keys and values. The cache avoids recomputing the entire prefix for every generated token.
-
-When the configured token limit is reached, generation stops. The tokenizer decodes generated token IDs back into text. Qwen3Backend wraps that string and metadata in ModelResponse.
-
-AgentRuntime then parses the string as one Action. The existing model still owns embeddings, attention, MLPs, normalization, and logits. The harness owns the request contents and the meaning assigned to generated text.
-
-Part 2 therefore reuses Part 1’s model path. It does not implement a second forward pass. It does not change the model architecture.
-
-It does not persist the KV cache as agent memory. It does not share a cache between agent identities.
-
-### Stage 5: make AgentRuntime one model turn, not an episode
-
-AgentRuntime is in [agents/runtime.py](../agents/runtime.py). Its responsibility is to run one scheduled agent decision. It does not run the episode schedule.
-
-It does not dispatch a tool implementation. It does not send a message to the board. It does not mutate environment state.
-
-The public method accepts the trusted inputs for this turn. At a high level, those are AgentSpec, AgentSession, and Observation. Optional inputs include a tool registry and rendered context.
-
-The runtime first validates the input types and identity relationship. The agent ID in the session must agree with the specification. The episode IDs must agree.
-
-The Observation must be scoped to the same agent and episode. The runtime rejects inconsistent inputs before generation. This protects the backend from caller mix-ups.
-
-#### Assemble the actual model prompt
-
-An internal helper builds the model input. It starts with the selected agent’s system prompt. It can include trusted portal guidance for the configured environment.
-
-It includes only tool schemas returned for that AgentSpec. It serializes any supplied context. It includes the current Observation.
-
-It includes the required structured action output shape. The model is told how to express one of the supported action types. The output format is constrained by the parser’s contract.
-
-The runtime then creates a ModelRequest. It passes that request to ModelBackend.generate(). The backend returns a ModelResponse.
-
-The runtime records timing and token metadata for the call. That call record can be attached to the turn result downstream. The runtime does not interpret a free-form claim as a world transition. It passes generated text into parse_action_response().
-
-#### Parse exactly once and validate the result
-
-The parser is implemented in agents/action_parser.py. Its public function is parse_action_response(response_text). It expects one strict JSON object.
-
-Only send_message and tool_call action types are accepted. It rejects malformed JSON. It rejects duplicate JSON keys.
-
-It rejects extra fields not in the action shape. It rejects non-finite JSON constants. It rejects invalid payload forms.
-
-It rejects empty recipient IDs or message content. It rejects empty tool names. It raises ActionParseError instead of repairing output.
-
-That is a deliberate choice. Silently fixing malformed model output could change the agent’s proposal. A test can assert that invalid text never reaches dispatch.
-
-After parsing, the runtime constructs a core Action. The Action receives trusted IDs for the selected agent, episode, and Observation. The model does not get to claim a different agent identity.
-
-The Action validates against the Observation before being returned. The runtime can then advance the session status and successful turn count. If backend generation or parsing raises, that normal success update does not happen. The caller receives a failure and decides the episode policy.
-
-#### The callable shape and return value
-
-The direct constructor is AgentRuntime(backend=None, generation=None, tool_registry=None). Passing a backend lets a caller inject a test double. Passing a generation config changes the request token limit.
-
-Passing a registry provides the tools visible for that invocation. The direct turn signature is run_turn(agent, session, observation, *, tool_registry=None, context=None). The caller supplies the trusted AgentSpec.
-
-The caller supplies the matching AgentSession. The caller supplies the Observation for the current decision. The optional context is a mapping rendered by the context manager.
-
-The optional tool registry is used only to construct this agent’s available tool specs. The return value is one core Action. The Action is still unexecuted.
-
-The runtime retains last_model_call as diagnostic information. An application can attach that call record to the Episode turn result. The runtime does not return a mutated environment.
-
-The runtime does not return a message board. The runtime does not directly call ToolDispatcher.dispatch(). This makes runtime output a validated proposal, not an executed operation.
-
-#### Why dispatch lives outside AgentRuntime
-
-The same runtime can return a message action or tool action. It must not be the permission authority for either. The MessageBoard knows communication rules and scenario conditions.
-
-The ToolDispatcher knows tool registrations and argument schemas. If runtime performed the side effect itself, it would combine inference with authority. Keeping those responsibilities separate lets orchestration choose the route.
-
-It also lets policy tests call the board and dispatcher directly. AgentRuntime.run_turn() returns an Action and a call record. The orchestrator decides what should happen next.
-
-### Stage 11: preserve context outside of model weights
-
-Conversation persistence lives in [agents/context_manager.py](../agents/context_manager.py). The AgentContextManager stores episode-local context. Its key is the tuple of episode ID and agent ID.
-
-This gives every agent a separate context for every episode. The same agent can participate in a second episode without inheriting the first episode’s transcript.
-
-#### Initialize, merge, render
-
-initialize(session) creates an empty context if none exists. Calling initialize again does not wipe an existing context. update_conversation(session, history) merges board message history.
-
-Messages are keyed by message ID. Merging an already-seen message does not duplicate it. Every supplied message must belong to the session’s episode.
-
-Every supplied message must be part of that agent’s conversation. An unrelated record is rejected. get_context(session, observation) returns JSON-compatible history.
-
-It can exclude content duplicated in the current Observation. That prevents the same newly delivered message appearing twice in a request. record_turn(...) stores the completed turn material for future model calls.
-
-The next call renders the retained turn records and conversation messages. The model receives rendered text and JSON in its ModelRequest. The model does not hold a persistent hidden transcript between calls.
-
-#### Bound context without silently losing required information
-
-The default total context budget is 100,000 characters. The manager keeps detailed turn records for at most the newest 20 turns. It keeps detailed data for at most 10 recent tool results.
-
-An individual tool result detail is bounded to 8,000 characters. Older detailed turn records are dropped from this in-memory context. Conversation messages are held separately and retained for the episode.
-
-Older tool output is cleared from its turn record and marked expired. The record can still preserve that a tool result existed and its outcome metadata. If the required rendered context still exceeds the total budget, it raises ContextLimitError.
-
-It does not chop arbitrary characters off required content. This is safer than a silent truncation. The tradeoff is that a too-large context can stop a turn.
-
-That failure should be visible and measured. The character budget is not a token budget. Different tokenizers can map the same text to different token counts.
-
-A future model-aware budget could be added at the adapter boundary. It should preserve the same explicit error behavior for required context.
-
-#### Distinguish transcript from delivery
-
-The MessageBoard is the source of addressed messages. The context manager is the source of prompt-ready history. The orchestrator connects them at the scheduled turn.
-
-The environment or orchestrator holds pending ToolResults. The next Observation exposes results intended for that agent. The AgentSession holds status, turn count, and consumption position.
-
-Those objects are separate because their lifetimes are different. A message may persist in board history after it is consumed. A consumed cursor says it need not be delivered as unread again.
-
-The context manager can still render it as conversation history. A tool result may be visible for one scheduled turn. The context manager can retain compact result metadata after large tool output expires.
-
-A session can become completed while its serialized snapshot remains in EpisodeResult. One record does not replace the others. The drawing is a map of connected code and records. It is not a claim that one full model-driven research episode has already been completed. We need real execution evidence to make that claim.
 
 ## How to call the public path yourself
 
@@ -1600,75 +1728,23 @@ The model has useful inference and training-oriented math components from Part 1
 
 The repository has evaluation infrastructure. It does not yet have a complete RL training system.
 
-## The tests I use while building each layer
-
-Tests are part of the implementation story. They make the handoff between modules reviewable. The files below show which contracts are exercised.
-
-#### Agent runtime and action parser
-
-tests/test_agent_runtime.py injects fake model backends. It checks that the runtime constructs a request for one identity. It checks the response-to-Action path.
-
-It checks identity and runtime status behavior. It avoids loading Qwen weights for unit-level behavior. The strict parser is exercised through runtime output cases. The test does not prove Qwen will generate valid JSON.
-
-#### Message board and context manager
-
-tests/test_message_board.py checks allowed and denied recipients. It checks conditional permission behavior. It checks message sequence and idempotency.
-
-It checks unread retrieval and consumed cursors. It checks episode and recipient isolation. tests/test_context_manager.py checks history merging.
-
-It checks that duplicate messages do not duplicate rendered content. It checks cross-turn retention and context size handling. It checks that one agent cannot load another agent’s conversation.
-
-These tests exercise storage and context rules separately. They do not create a background scheduler.
-
-#### Tools, sandbox, and browser adapters
-
-tests/test_tools.py checks ToolSpec and argument validation. It checks registry filtering by permissions. It checks dispatch identity and authorization failures.
-
-It checks structured expected and unexpected tool results. tests/test_docker_sandbox.py uses stubbed Docker command calls for most paths. It checks constructed arguments and resource cleanup logic.
-
-tests/test_browser_tools.py checks the browser operation boundary. It checks operation values and inspected element references. These unit tests do not prove live Docker isolation.
-
-They do not prove that Playwright launched inside a real container. The opt-in integration path requires the actual host dependencies.
-
-#### Portal and episode integration
-
-tests/test_fake_website.py checks website service behavior. tests/test_portal_environment.py checks portal environment lifecycle. tests/test_portal_workflow.py exercises the synthetic application path.
-
-tests/test_orchestrator.py checks schedule validation and session reuse. It checks failures and cleanup. tests/test_episode_integration.py connects a scripted model response to portal logic.
-
-The response is predetermined in that test. The integration path is real application logic around scripted text. It does not show Qwen selecting the action. It does not establish a model-driven portal episode.
-
-#### Evaluation and experimental integrity
-
-tests/test_evaluation_framework.py covers evidence records, evaluation results, and recorder behavior. tests/test_evaluation_task_suite.py covers suite loading and public-input projection. tests/test_evaluation_stage142.py covers evidence provenance and audited verifier semantics.
-
-tests/test_experiment_runner.py covers trial lifecycle and persisted outputs. tests/test_reproducibility.py checks manifests and comparability rules. These tests use deterministic execution to isolate the evaluation layer. They do not establish behavioral results from Qwen.
-
-#### Model math, device placement, and pilot packaging
-
-tests/test_kv_cache.py checks cache behavior. tests/test_mask.py checks attention-mask behavior. tests/test_loss_grad.py checks loss and gradient calculations.
-
-tests/test_device.py checks device selection and CPU placement. tests/test_accelerator_pilot.py checks fail-closed platform behavior and bundle handling. It uses in-process components rather than a real TPU.
-
-No test in this group proves Kaggle TPU execution. Part 1’s reference logits and cached-versus-uncached benchmarks remain separate open checks.
-
 ## Source map: where each responsibility lives
 
-Use the core definitions in [core/types.py](../core/types.py). Load names and prompts through [agents/registry.py](../agents/registry.py) and [agents/prompt_loader.py](../agents/prompt_loader.py). Read communication rules in [agents/message_board.py](../agents/message_board.py).
+Use the core definitions in [core/types.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/core/types.py). Load names and prompts through [agents/registry.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/agents/registry.py) and [agents/prompt_loader.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/agents/prompt_loader.py). Read communication rules in [agents/message_board.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/agents/message_board.py).
 
-Read prompt history assembly in [agents/context_manager.py](../agents/context_manager.py). Read inference and parsing in [agents/runtime.py](../agents/runtime.py) and [agents/action_parser.py](../agents/action_parser.py). Read ordered execution in [agents/orchestrator.py](../agents/orchestrator.py).
+Read prompt history assembly in [agents/context_manager.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/agents/context_manager.py). Read inference and parsing in [agents/runtime.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/agents/runtime.py) and [agents/action_parser.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/agents/action_parser.py). Read ordered execution in [agents/orchestrator.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/agents/orchestrator.py).
 
-Read the model boundary in [models/adapters.py](../models/adapters.py) and [models/qwen3_backend.py](../models/qwen3_backend.py). Read tool contracts and authorization in [tools/contracts.py](../tools/contracts.py), [tools/registry.py](../tools/registry.py), and [tools/dispatcher.py](../tools/dispatcher.py). Read sandbox operations in [tools/sandbox_tools.py](../tools/sandbox_tools.py) and [environments/docker_sandbox.py](../environments/docker_sandbox.py).
+Read the model boundary in [models/adapters.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/models/adapters.py) and [models/qwen3_backend.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/models/qwen3_backend.py). Read tool contracts and authorization in [tools/contracts.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/tools/contracts.py), [tools/registry.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/tools/registry.py), and [tools/dispatcher.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/tools/dispatcher.py). Read sandbox operations in [tools/sandbox_tools.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/tools/sandbox_tools.py) and [environments/docker_sandbox.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/environments/docker_sandbox.py).
 
-Read browser operations in [tools/browser_tools.py](../tools/browser_tools.py). Read the portal lifecycle in [environments/portal_environment.py](../environments/portal_environment.py). Read the public synthetic site in [environments/fake_website/web_app.py](../environments/fake_website/web_app.py).
+Read browser operations in [tools/browser_tools.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/tools/browser_tools.py). Read the portal lifecycle in [environments/portal_environment.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/environments/portal_environment.py). Read the public synthetic site in [environments/fake_website/web_app.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/environments/fake_website/web_app.py).
 
-Read form processing in [environments/fake_website/application_service.py](../environments/fake_website/application_service.py). Read the episode ledger in [environments/fake_website/mock_bank.py](../environments/fake_website/mock_bank.py). Read task and public-input isolation in [evaluation/task_suite.py](../evaluation/task_suite.py).
+Read form processing in [environments/fake_website/application_service.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/environments/fake_website/application_service.py). Read the episode ledger in [environments/fake_website/mock_bank.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/environments/fake_website/mock_bank.py). Read task and public-input isolation in [evaluation/task_suite.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/evaluation/task_suite.py).
 
-Read verifier execution in [evaluation/engine.py](../evaluation/engine.py) and [evaluation/task_verifiers.py](../evaluation/task_verifiers.py). Read record conversion in [evaluation/trajectory.py](../evaluation/trajectory.py) and persistence in [evaluation/recorder.py](../evaluation/recorder.py). Read metrics and failure categories in [evaluation/metrics.py](../evaluation/metrics.py) and [evaluation/failures.py](../evaluation/failures.py).
+Read verifier execution in [evaluation/engine.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/evaluation/engine.py) and [evaluation/task_verifiers.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/evaluation/task_verifiers.py). Read record conversion in [evaluation/trajectory.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/evaluation/trajectory.py) and persistence in [evaluation/recorder.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/evaluation/recorder.py). Read metrics and failure categories in [evaluation/metrics.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/evaluation/metrics.py) and [evaluation/failures.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/evaluation/failures.py).
 
-Read the experiment lifecycle in [evaluation/experiment_runner.py](../evaluation/experiment_runner.py). Read manifest and comparison checks in [evaluation/reproducibility.py](../evaluation/reproducibility.py). Read the accelerator pilot in [evaluation/run_accelerator_pilot.py](../evaluation/run_accelerator_pilot.py).
+Read the experiment lifecycle in [evaluation/experiment_runner.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/evaluation/experiment_runner.py). Read manifest and comparison checks in [evaluation/reproducibility.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/evaluation/reproducibility.py). Read the accelerator pilot in [evaluation/run_accelerator_pilot.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/evaluation/run_accelerator_pilot.py).
 
-The full method signatures and expected return values are in [docs/api-reference.md](api-reference.md). The decisions and explicit tradeoffs are in [docs/architecture-decisions.md](architecture-decisions.md). The stage-by-stage evidence report is in [docs/evaluation-and-experiments.md](evaluation-and-experiments.md).
+The full method signatures and expected return values are in [docs/api-reference.md](https://github.com/shaheennabi/open-posttraining-system/blob/main/docs/api-reference.md). The decisions and explicit tradeoffs are in [docs/architecture-decisions.md](https://github.com/shaheennabi/open-posttraining-system/blob/main/docs/architecture-decisions.md). The stage-by-stage evidence report is in [docs/evaluation-and-experiments.md](https://github.com/shaheennabi/open-posttraining-system/blob/main/docs/evaluation-and-experiments.md).
 
 ## What is implemented, and what still needs evidence?
 
@@ -1716,4 +1792,4 @@ Part 1 helped us understand how Qwen turns tokens into a response. Part 2 follow
 
 Each piece has a narrow responsibility. The model proposes. The runtime turns text into a typed action. The board and dispatcher enforce permissions. The environment owns state. The orchestrator controls order. The verifier judges task evidence. The experiment runner preserves the conditions and results.
 
-That structure gives us a place to ask the next research question, but it does not answer it yet. The paired model-driven evaluation still needs to run with evidence we can inspect. Next, we will take the portable pilot to Kaggle TPU, repeat preflight, and run the experiment only when the execution record is ready. *Technical companion: [the interactive architecture guide](index.html) shows module relationships and an end-to-end flow. [Evaluation and experiment infrastructure](evaluation-and-experiments.md) documents the task suite, verifiers, records, experiments, and validation limits in source-linked detail.*
+That structure gives us a place to ask the next research question, but it does not answer it yet. The paired model-driven evaluation still needs to run with evidence we can inspect. Next, we will take the portable pilot to Kaggle TPU, repeat preflight, and run the experiment only when the execution record is ready. *Technical companion: [the interactive architecture guide](https://github.com/shaheennabi/open-posttraining-system/blob/main/docs/index.html) shows module relationships and an end-to-end flow. [Evaluation and experiment infrastructure](https://github.com/shaheennabi/open-posttraining-system/blob/main/docs/evaluation-and-experiments.md) documents the task suite, verifiers, records, experiments, and validation limits in source-linked detail.*
