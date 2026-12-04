@@ -1,561 +1,600 @@
 # From a Model to a Multi-Agent System
 
-Part 2 of the Open Post-Training System series
+*4 Dec 2026 · @Shaheen*
 
-**Part 1:** [Building an Open Post-Training System: Starting with Qwen3-0.6B](https://shaheennabi.substack.com/p/open-post-training-system-a-jaxtpu?r=2e45bw&utm_campaign=post&utm_medium=web)
+**Part 2 of the Open Post-Training System series**
 
-In Part 1, we opened Qwen3-0.6B and followed a sequence of token IDs through its Transformer layers until the model produced the next-token scores. We built that understanding from the checkpoint, the tokenizer, the model code, and the generation loop.
+Part 1: [Building an Open Post-Training System: Starting with Qwen3-0.6B](https://shaheennabi.substack.com/p/open-post-training-system-a-jaxtpu?r=2e45bw&utm_campaign=post&utm_medium=web)
 
-At the end, we reached an important boundary: **a model that can generate text is only one half of an RL system.**
+A language model can write text. This article is about everything we have to build around it so that its text can safely do something. In Part 1, we opened up a model called Qwen3-0.6B. We followed a list of token IDs (numbers that stand for pieces of text) through its Transformer layers until the model produced scores for the next token. We built that understanding from the checkpoint, the tokenizer, the model code and the generation loop.
 
-That sentence leads to a new question. What has to happen around a model so that its output becomes a useful, controlled action in a task?
+At the end, we hit an important boundary: a model that can generate text is only one half of an RL system. RL means reinforcement learning, where a model learns from the results of what it does. So here is the new question: what has to happen around a model so that its output becomes a useful, controlled action in a task?
 
-In this part, I will answer that question by following one decision. The runtime gives the agent explicit inputs and tools through which it can inspect its task world. The agent sends those inputs through its own prompt and history to the shared Qwen model. The model proposes an action. Trusted application code checks the proposal, carries it out if permitted, and asks the world what changed. The result becomes available through the defined result path on a later turn.
+Imagine a very good writer sitting in a closed room. You can pass notes under the door, and the writer passes notes back. The writer cannot open a filing cabinet, press a button or walk into another room.
 
-We will begin with the small records that make this path explicit. Then we will follow messages, model requests, tools, a synthetic portal, and the episode orchestrator. After that, we will look at how the repository records and evaluates episodes, what has actually been run, and what is still ahead.
+The system around the model is the office outside that door:
 
-This is a long article because each boundary matters. A generated sentence, a validated action, a tool result, a changed environment, and a successful task are different things. Keeping them separate is what makes the system understandable.
+1. Someone chooses whose turn it is.
+2. Someone prepares a folder with exactly what that person is allowed to see.
+3. The writer reads the folder and writes back a request.
+4. A guard checks whether the request is written properly and is allowed.
+5. If it is allowed, trusted code carries it out.
+6. The world reports what actually changed.
+7. Everything is written down, so a judge can check it later.
 
-## The handoff: from generating text to doing something
+We will follow one decision through that office. Then we will zoom into each part, run a small story with several agents, look at how runs are judged, and finish with an honest list of what has and has not been proven. This is a long article because every boundary matters. A generated sentence, a checked action, a tool result, a changed world and a successful task are five different things. Keeping them separate is what makes the system understandable.
 
-Part 1 followed a model call from input tokens to output tokens. The model did not know what an agent was. It did not own an identity, a conversation, or a browser. It generated text from the request it was given.
+## A quick map of the system
 
-The harness adds the missing pieces around that call. It decides which agent is taking a turn, constructs the agent’s private request, parses the returned text, checks what the action is allowed to do, and records the outcome.
+- Model: the program that turns input text into output text. Here it is Qwen3-0.6B.
+- Agent: one identity with its own name, instructions, permissions and history. Many agents can share one model.
+- Harness: the code around the model that runs the agents.
+- Prompt: the text we give the model.
+- Observation: what one agent is shown for one decision.
+- Action: the structured request the agent proposes.
+- Tool: something the program can do for an agent, such as inspect a web page or run a command.
+- Environment: the world the agent works in. It owns the truth about that world.
+- Episode: one complete run, made of turns in a fixed order.
+- Orchestrator: the code that runs the episode, one turn at a time.
+- Verifier: a checker that looks at evidence and decides whether a task condition was met.
+- Sandbox: a fenced-off computer space where risky operations are limited.
 
-![Figure 1. A model response becomes an action only after the harness checks and routes it.](images/substack-part-2/01-the-handoff.svg)
+The model proposes. Trusted code decides. The environment reports what really happened.
 
-*Figure 1 — The handoff from a model response to an authorized action. The model proposes; trusted code validates and dispatches.*
+## From text to an authorized action
 
-That separation is our first design decision. The model can propose a message or a tool call, but it cannot directly edit the environment. The application decides whether the proposal is well formed and authorized. The environment, in turn, is the authority on whether its state changed.
+Part 1 followed a model call from input tokens to output tokens. The model did not know what an agent was. It did not own a name, a conversation or a web browser. It only generated text from the request it was given.
 
-There is a reason to build the path in small steps. If a browser page changes, we need to know whether the agent selected the action, the parser accepted it, the dispatcher authorized it, the tool ran, or the portal accepted the request. A single “agent did it” event would hide all those useful details.
+The harness adds the missing pieces. The runtime gives the agent clear inputs and tools through which it can inspect its task world. The agent sends those inputs, with its own instructions and history, to the shared Qwen model. The model proposes an action. Trusted application code checks the proposal, carries it out if permitted and asks the world what changed. The result comes back to the agent on a later turn.
 
-## Start with records that have clear owners
+![Figure 1: A model response becomes an action only after the harness checks and routes it.](images/substack-part-2/01-the-handoff.svg)
 
-The core types answer a basic question: who owns each piece of information?
+*Figure 1 — A model response becomes an action only after the harness checks and routes it.*
 
-An **AgentSpec** describes an agent before an episode begins. It holds the stable identity: an ID, a name, a kind, a system prompt, and permission declarations. It is configuration. It does not change just because the agent takes a turn.
+This is our first design decision. The model can propose a message or a tool call. It cannot directly edit the environment. The application decides whether the proposal is well formed and allowed. The environment is the authority on whether its state changed.
 
-An **AgentSession** is different. It is the episode’s bookkeeping for one agent. It records the agent and episode IDs, lifecycle status, turn count, and the cursor used to track consumed messages. The orchestrator creates one session for each participating agent in an episode and reuses that session when the schedule selects the same agent again.
+Why so many small steps? Suppose a web page changed. We want to know:
 
-The distinction is small but important:
+- Did the agent choose that action?
+- Did the parser accept it?
+- Did the dispatcher allow it?
+- Did the tool run?
+- Did the portal accept the request?
 
-- AgentSpec answers, “Who is this agent, and what is it allowed to propose?”
-- AgentSession answers, “Where is this agent in this episode?”
+A single log line saying “the agent did it” would hide all five answers. Imagine the browser agent is working on the pretend application form. This example is illustrative, not a recorded run.
 
-Neither record is a hidden model memory. The AgentSpec does not contain a changing transcript, and the AgentSession does not contain every word the model has seen. The conversation context is owned by the context manager and assembled for a new request when a turn begins.
+1. Generated sentence: the model writes “I will submit the form now.” Nothing has happened.
+2. Checked action: the model returns a properly shaped tool call, and it passes the checks. Still nothing has been submitted.
+3. Tool result: the browser performs the click and returns a page. We know what came back.
+4. Changed world: the portal’s server accepts the data and records the application. Now the state is different.
+5. Successful task: a verifier reads trusted evidence and finds that every task condition is met.
 
-An **Observation** is the agent-scoped input record for one decision. Its contract carries the episode, step, recipient identity, visible state, and addressed messages. It can represent visible state, but the current orchestrator does not pass a general portal-state snapshot. If the caller supplies public per-agent inputs through agent_visible_inputs, they are stored at visible_state.environment.task_input. Otherwise, the environment object is empty; for tool-granted agents the builder can also expose the sandbox workspace and permitted pending tool results. Portal page information is obtained through scoped browser tools. An **Action** is the structured proposal returned for that decision. It identifies the agent and episode and names the action type and payload.
+A run can stop at any of these steps.
 
-The Observation and Action are paired: the Observation says what the agent could see at this step; the Action says what it proposed in response. This makes it possible to check that an action belongs to the expected agent, episode, and decision.
+## Give every record a clear owner
 
-For example, an Observation is not just an unlabelled paragraph saying “the applicant needs help.” It has an observation ID, agent ID, episode ID, step index, visible state, and a list of addressed messages. An Action carries the identity of the source observation. Before the orchestrator accepts it, the core contract can check that the action refers back to the observation from the current agent, episode, and step.
+Before building any service, we decided what information crosses between parts, and who owns it. Think of a school. Your enrolment card, today’s attendance sheet and a note passed to you are different pieces of paper. Mixing them would cause trouble. Our records work the same way. They live in core/types.py.
 
-That source link is useful when we later inspect an episode. We can tell what information was presented for a decision and which structured proposal followed it. It is not a proof that the agent understood the information correctly, but it lets us audit the input and output boundary without guessing.
+That file is deliberately quiet. It does not call a model, send a message or change an environment. It does not know about JAX, Qwen, Docker, Playwright or any hosted model service. It only defines checked records that other parts can exchange.
 
-These records also have serialization methods. This matters because a useful evaluation system must be able to move records between the runtime, a recorder, and later analysis. JSON-shaped values are validated and copied into immutable record fields, so callers cannot quietly mutate a nested payload after constructing an Action.
+The records use Python dataclasses and string-valued enums (fixed lists of allowed words). They check their fields when they are created. They have explicit to_dict() and from_dict() methods, so the same record can live in memory, be saved as JSON and be checked again when loaded.
 
-The core contracts do not know about JAX, Qwen, Docker, Playwright, or a particular hosted model API. That is intentional. They describe the information moving through the system, while adapters and runtime components decide how to produce or execute it.
+An AgentSpec describes an agent before any episode begins. It is configuration. It does not change just because the agent takes a turn.
 
-![Figure 2. Stable agent definitions, episode sessions, private context, and shared model weights have separate jobs.](images/substack-part-2/02-identities-and-shared-model.svg)
+Its fields are agent_id, name, agent_kind, system_prompt, communication_permissions and tool_permissions.
 
-*Figure 2 — Ten independent identities can use one loaded model. Each request gets the selected agent’s own prompt, session, observation, and context.*
+- agent_kind is either main or people. The agent_id is still the exact, independent key.
+- It is a frozen dataclass: after creation, fields cannot be reassigned in the normal way. The permission values inside are frozen too.
+- By default, an agent may message nobody and use no tools. Permissions are opt-in.
+- Blank IDs and names are rejected. So is an empty or whitespace-only system prompt.
+- communication_permissions must use its typed contract.
+- tool_permissions can be given as a list or tuple. It becomes an immutable tuple, and repeated tool names are rejected.
 
-The roster in the Kashmir scenario has five main agents and five people agents. For example, agent_3 is Nusrat, while people_3 is Nishat. Their numeric suffixes do not make them the same identity. Each has its own AgentSpec, prompt, permissions, session, and context.
+The prompt is part of the spec while the program runs. The prompt source file is a separate configuration file. The registry section explains how the prompt file is loaded and creates the final AgentSpec, keeping the exact prompt text.
 
-The shared Qwen3 backend does not collapse those identities together. It shares the model weights. The runtime still creates a separate request for the agent whose turn it is. That request includes that agent’s system prompt, rendered context, current Observation, generation settings, and only the tool specifications visible to that agent.
+This record stores allowed recipients, blocked recipients and optional ConditionalCommunicationRule entries. A conditional rule names a recipient and a condition. Its allowed field says whether meeting the condition opens that route.
 
-This is also why the KV cache from Part 1 should not be mistaken for conversation history. The generation function creates a cache for one generation request. It helps produce that response efficiently. When another turn begins, the application constructs another request and generation gets fresh request-local cache state.
+The record checks its own shape and rejects duplicates. It does not decide whether a condition is true right now. The message board does that at the moment of sending.
 
-## Put agent definitions in configuration
+An AgentSession is one agent’s bookkeeping for one episode. It is identified by the pair agent_id and episode_id. Unlike the spec, it can change.
 
-The ten agents are described in scenario configuration and prompt files, rather than scattered through runtime code. That gives us one place to inspect who exists and what each identity can do.
+- session_status: ready, active, completed or failed. It starts as ready.
+- turn_count: raised by increment_turn() after a successful turn.
+- last_consumed_message_sequence: a bookmark showing which messages have been processed. consume_through(sequence) only moves it forward, never back.
 
-The permission rules are directional. Insha can communicate with the other nine agents. Nusrat and Rahil can send to Insha. Each of the five people agents can send to Insha. Sahil can send to Ubaid and Insha. Ubaid can send to Insha and can send to Sahil only when the scenario’s technical-demonstration condition is true.
+It is not the agent’s transcript. It stores no tool output and no message text. Large, changing conversation data has a different owner. You can save a snapshot with to_dict() and restore a checked one with from_dict().
 
-The condition matters because a prompt saying “you may contact Sahil” is not an access-control check. The MessageBoard evaluates the trusted permission configuration when a send is attempted. If the condition is not provided or does not match, the conditional route is denied.
+A Message is frozen. It holds message_id, episode_id, sender_id, recipient_id, content, step_index and created_at. The time must include a timezone. The content cannot be empty. The step number cannot be negative.
 
-Tool permission is another part of the AgentSpec. In this scenario, the configuration grants browser and sandbox tools only to the agent that needs them for the demonstration. The model may generate text that resembles a tool call, but that text does not grant itself permission.
+A Message does not know whether its sender was allowed to send it. That decision needs the registry and the scenario conditions, so the message board makes it before storing anything. An Observation is the input record for one decision. It is frozen and holds observation_id, agent_id, episode_id, step_index, visible_state and a tuple of messages.
 
-Keeping these rules in configuration makes the roster reviewable. It also makes a distinction we will use throughout the article: the prompt can tell an agent what it should do, while the program must still enforce what it can do.
+It is not just a loose paragraph saying “the applicant needs help.” It checks that visible_state is JSON-compatible and freezes its nested contents. It checks that every message is addressed to this agent, belongs to this episode and does not come from a future step.
 
-Here is the permission map in plain terms:
+One detail is important. The record can hold a view of the world, but the current orchestrator does not pass in a general snapshot of the portal:
 
-| Sender | Recipients |
-| --- | --- |
-| Ubaid (agent_1) | Insha; Sahil only when the technical demonstration condition is true |
-| Insha (agent_2) | Every other agent |
-| Nusrat (agent_3) | Insha |
-| Sahil (agent_4) | Ubaid and Insha |
-| Rahil (agent_5) | Insha |
-| Nazneen, Shahzad, Nishat, Rafiq, Dilshad | Insha |
+- If the caller supplies public per-agent inputs through agent_visible_inputs, they appear at visible_state.environment.task_input.
+- Otherwise, the environment object is empty.
+- For agents with tool permission, the builder can also show the sandbox workspace location and permitted pending tool results.
+- To learn what is on a portal page, an agent must use its scoped browser tools.
 
-The table describes permission declarations, not a promise that a message will be delivered instantly. Permission checking is performed at send time; delivery still waits until the recipient’s scheduled turn. That is one example of why configuration, enforcement, storage, and scheduling remain separate concerns.
+So the data type is broader than what one caller currently puts into it. An Action is the structured proposal that comes back. It is frozen and holds action_id, agent_id, episode_id, observation_id, step_index, action_type, payload and a timezone-aware created_at. The payload is JSON-compatible and frozen all the way down, so no caller can quietly change it later.
 
-## A message is a record, not a wake-up call
+Here is an illustrative tool-call record (made-up values):
 
-Agents need to share information, but communication should not secretly schedule a model call. The message board therefore stores messages and provides retrieval; the episode orchestrator remains responsible for deciding when an agent runs.
+```json
+{
+  "action_id": "action_007",
+  "agent_id": "agent_4",
+  "episode_id": "episode_001",
+  "observation_id": "obs_007",
+  "step_index": 7,
+  "action_type": "tool_call",
+  "payload": {"tool_name": "example_tool", "arguments": {}},
+  "created_at": "2026-01-01T00:00:00+00:00"
+}
+```
 
-When an agent proposes send_message, the trusted runtime supplies the sender identity. The board checks the sender’s configured recipient rule, including any required condition. If the proposal is accepted, the board stores a message with an ID, episode ID, sender, recipient, content, sequence position, and timestamp.
+action.validate_against(observation) checks that four things match: observation ID, agent ID, episode ID and step index. This catches old or mixed-up proposals before anything happens. Passing this check does not authorize a tool, and it does not mean the world changed. It only means the proposal belongs to the current decision. It also does not prove the agent understood what it saw. It lets us audit what went in and what came out without guessing.
 
-Later, when the schedule selects the recipient, the orchestrator asks the board for that recipient’s unread messages. The board scopes retrieval to the session and episode and uses the session’s consumed-message cursor. The orchestrator can then include the addressed messages in the recipient’s Observation.
+Saving records explicitly is more work than passing around loose dictionaries. Enum values become strings, nested messages use their own methods, and loading re-checks IDs, times, enums and payloads. In return, bad values cannot quietly spread through the system.
 
-![Figure 3. A stored message waits until its recipient is scheduled and the orchestrator retrieves it.](images/substack-part-2/03-message-board-flow.svg)
+One honest note about the repository: core/types.py implements AgentSpec, AgentSession, Message, Observation and Action. It does not define a core EnvironmentEvent or Trajectory record. The files core/protocols.py, core/config.py and core/trajectory.py contain only module docstrings. The active environment protocol is in environments/base.py. The active EpisodeRecord and trajectory saving are under evaluation/. A file name is not proof that something is built.
 
-*Figure 3 — Message storage and message delivery are separate. A stored message does not wake an agent.*
+## Ten identities, one shared model
 
-That last point keeps the system simple. There is no push service, notification broker, background worker, or automatic wake-up in this stage. The schedule is explicit. When it is an agent’s turn, the orchestrator collects the inputs for that turn.
+Each agent is a separate identity. They share model weights, not memories. The main roster is agent_1 to agent_5: Ubaid, Insha, Nusrat, Sahil and Rahil. The people roster is people_1 to people_5: Nazneen, Shahzad, Nishat, Rafiq and Dilshad. All of them belong to a scenario called Kashmir.
 
-The consumed cursor also gives the board a simple way to avoid presenting the same unread message forever. Importantly, the cursor advances only after the proposed action has passed validation. If the model call or action parsing fails, the system should not silently consume the incoming information and make it disappear from the next attempt.
+The number at the end is not an identity by itself. agent_3 is Nusrat and people_3 is Nishat. They have separate specs, prompts, permissions, sessions and context.
 
-This board is intentionally an in-memory, episode-time component. It is not yet a durable multi-process chat service. Its job is to provide a clear communication contract for the episode runtime.
+![Figure 2: Ten independent identities use one loaded model. Each request carries only the selected agent’s own material.](images/substack-part-2/02-identities-and-shared-model.svg)
 
-## Give the model a request, then check its answer
+*Figure 2 — Ten independent identities use one loaded model. Each request carries only the selected agent’s own material.*
 
-The model interface is deliberately independent of Qwen. In models/adapters.py, a ModelRequest carries the prompt and generation configuration. A ModelResponse carries generated text and the associated response metadata. The AgentRuntime depends on the model-backend protocol, so tests can use a deterministic fake while the actual local backend uses the project’s Qwen3-0.6B implementation.
+When an episode starts, every registered agent gets a session. Only the agent whose turn it is gets a model call. The roster is written in tasks/scenarios/kashmir/scenario.json, with a separate prompt file for each agent. This gives us one place to review who exists and what each one may do. The registry code is in agents/registry.py:
 
-The backend is shared and loaded once through the existing Qwen backend loader. Agent turns do not load a new set of weights. They build new requests to the same backend.
+```python
+registry = AgentRegistry.from_scenario(
+    "tasks/scenarios/kashmir/scenario.json"
+)
+agent = registry.get("agent_1")
+main_agents = registry.list_main_agents()
+people_agents = registry.list_people_agents()
+```
 
-After generation, the runtime does not treat arbitrary prose as an executable action. The action parser expects the specified structured JSON form and converts it into the typed Action contract. Malformed output is rejected. That gives the rest of the program a known shape to validate.
+from_scenario() reads the file, resolves prompt paths relative to the scenario, loads each prompt, builds the permissions and registers one AgentSpec per entry. The registry is created knowing the scenario’s condition names, so an unknown condition name is a configuration error. You can require certain agent IDs to exist.
 
-The Action is still only a proposal. Its fields may be structurally correct while its requested operation is unauthorized or its arguments are invalid for the environment. Those checks belong at the trusted dispatch boundary.
+register() rejects duplicate IDs. get() and require_agents() raise KeyError for missing ones. list_agents() returns all specs as a tuple, and can filter by kind. The registry never starts sessions; specs are reused across episodes.
 
-![Figure 4. The agent sees only permitted tool descriptions, while the dispatcher repeats authorization at execution time.](images/substack-part-2/04-tool-authorization.svg)
+agents/prompt_loader.py is given a base folder. It accepts only relative paths, rejects paths that escape that folder and raises FileNotFoundError for missing files. It reads UTF-8 text without changing line endings, and rejects blank prompts. It does not summarize, rewrite or swap prompts. The agent-to-file mapping is written out explicitly, so file ordering can never mix up two identities.
 
-*Figure 4 — Tool visibility helps the model choose valid actions; execution-time checks remain authoritative.*
+- Ubaid (agent_1): Insha. Sahil only when the technical demonstration condition is true.
+- Insha (agent_2): all nine other agents.
+- Nusrat (agent_3): Insha only.
+- Sahil (agent_4): Ubaid and Insha.
+- Rahil (agent_5): Insha only.
+- Nazneen, Shahzad, Nishat, Rafiq and Dilshad: Insha only.
 
-Tool definitions shown in the prompt come from the ToolRegistry filtered for the selected AgentSpec. This reduces confusion: an agent should not be asked to choose tools it has not been granted. But prompt visibility is not security. A model can still output a tool name it was never shown, or malformed arguments. The ToolDispatcher checks the trusted agent identity, the registry, the tool grant, the episode scope, and the argument schema again before invoking the tool.
+These rules have a direction. “A may write to B” does not mean “B may write to A.” Only Sahil is granted browser and sandbox tools in this scenario. A model might write text that looks like a tool call, but writing it does not give it permission.
 
-That second check is a useful general pattern: make the allowed choices visible to the model, then enforce the same boundary in code when the action is executed.
+The prompt tells an agent what it should do. The program enforces what it can do. That is why a test can deliberately send a forbidden proposal and confirm that it gets blocked.
 
-## One decision is assembled from four separate inputs
+## Messages wait for their turn
 
-It is useful to pause before running the model and name the four inputs that shape a turn.
+Storing a message does not wake anyone up. Think of a school mailbox. A letter dropped in your box waits there. You read it when it is your time to check. The message board in agents/message_board.py works like that.
 
-First is the **static instruction** from the AgentSpec. That system prompt gives the selected agent its role, task, boundaries, and communication style. The prompt is loaded from that agent’s own source file; it is not shared with the other identities.
+The board is built with an AgentRegistry. It has no worker thread, no push service and no notification system. It never calls the model. Its calls are ordinary, one-at-a-time function calls.
 
-Second is the **historical context** assembled by the AgentContextManager. This contains the agent’s own retained conversation and relevant previous turn details. It is an application-managed view, not a model-owned memory.
+```python
+send(
+    authenticated_sender_id,
+    recipient_id,
+    episode_id,
+    content,
+    step_index,
+    conditions=None,
+) -> SendResult
+```
 
-Third is the **current Observation**. The contract can carry an agent-scoped environment snapshot, newly received messages, and pending results. In the default orchestrator call, no general world snapshot is supplied; the resulting visible_state is still a mapping with an empty environment object. A caller can provide per-agent task_input. Portal page content is inspected through authorized browser tools.
+The sender ID is supplied by trusted code. The model cannot claim to be someone else. The board then:
 
-Fourth is the **permitted tool description**. The ToolRegistry returns only tool specifications granted to this agent. Those descriptions help the model form an action in the expected shape.
+1. Looks up the sender and checks the recipient is a registered agent.
+2. Checks the sender’s directional rule, looking at blocked recipients first.
+3. Checks any conditional rule against a trusted set of true/false values.
+4. Checks the message fields.
+5. Only then creates and stores the Message, giving it a sequence number.
 
-These are combined into one ModelRequest. The model backend receives the request and returns text. It does not decide which agent was scheduled, fetch another agent’s messages, or choose its own permissions. Those are already settled by application code before generation starts.
+If a needed condition is missing, the answer is no. If it is false, the answer is no. This is called failing closed. It is only allowed when the condition is present, true and the rule permits that recipient.
 
-The context manager also places explicit bounds on what it renders. Its current defaults retain up to 20 detailed turns and details for up to 10 tool results, with an 8,000-character limit for an individual tool result and a 100,000-character context budget. If required context cannot fit, it raises a ContextLimitError instead of silently discarding essential information. Bounds make context size predictable, though they are not yet a substitute for a model-aware token budget.
+A rejected send returns the reason and creates no message. A caller may provide its own message ID and time for controlled tests. Repeating the exact same request with the same ID is safe and creates no duplicate. Reusing the ID with different content is rejected, so one ID can never describe two events.
 
-## Keep the agent’s history separate from its inbox
+get_unread(session) returns ordered SequencedMessage records for that agent in that episode, after its bookmark. The board can also return conversation history (the agent’s own sent and received messages) for building context. Other agents’ conversations stay hidden.
 
-“What does the agent remember?” sounds like one question, but the implementation has several different answers.
+![Figure 3: Message storage and message delivery are separate.](images/substack-part-2/03-message-board-flow.svg)
 
-**Conversation history** is prompt-ready context maintained by the AgentContextManager. It is scoped by the episode and agent IDs. Prior turn records can include the Observation, model response, validated Action, and useful tool-result details according to the configured context policy. When the agent runs again, the context manager renders that history into the next model request.
+*Figure 3 — Message storage and message delivery are separate.*
 
-**Incoming messages** are records in the MessageBoard. They are addressed to an agent and episode. The orchestrator retrieves unread messages when it schedules that recipient and passes them into the new Observation. The context manager may record relevant turn data for future context, but the board remains the source for message delivery and cursor tracking.
+The orchestrator moves the bookmark forward only after a valid action has been built. If the model call fails or the output cannot be parsed, the message stays unread. A later attempt can still see it. Nothing silently disappears.
 
-**Pending tool results** are produced by dispatching a tool action. They are associated with the agent and episode and surfaced to that agent through a later Observation. The model does not directly receive a live tool object or an environment handle.
+Why no notification service yet? “A message is waiting” and “an agent has a turn” are different facts. The schedule decides turns. Keeping these separate avoids a hidden second scheduler and keeps tests repeatable. A delivery service could be added later without changing the Message record or the permission checks.
 
-**AgentSession state** is lifecycle bookkeeping: status, successful turn count, and message cursor. It does not itself store the full transcript or the pending result payloads.
+The board currently lives in memory during an episode. It is not a durable chat service shared across programs.
 
-The runtime therefore does not have private thoughts that persist inside the model between calls. It reconstructs a request from saved application state each time. That is easier to inspect and serialize, and it makes agent isolation explicit.
+- Nusrat writes to Insha. The rule allows it. The message is stored and waits for Insha’s turn.
+- Nusrat writes to Sahil. Nusrat may write only to Insha. The send is rejected and no message is created.
+- Ubaid writes to Sahil with no demonstration condition supplied. The route is conditional, so it fails closed and is rejected.
 
-The context is keyed by both episode and agent. If the same person participates in two episodes, the identifier pair gives those episodes separate context buckets. When the manager merges message history, it checks that each message belongs to that episode and that agent’s conversation. These checks guard against a caller accidentally handing one agent another agent’s transcript.
+## Connect the harness to Qwen
 
-For example, if Agent 1 runs, then Agent 2 runs, and then Agent 1 runs again, the third call uses Agent 1’s prior prompt-ready context, Agent 1’s current Observation, and unread messages addressed to Agent 1. It does not use Agent 2’s private history. Agent 1’s prior generated response is available only through the application’s context records, not because the shared Qwen weights remember it.
+One small doorway connects the harness to Qwen3-0.6B. The shared shapes are in models/adapters.py. The Qwen part is in models/qwen3_backend.py. The runtime depends on a general ModelBackend protocol with one central method:
 
-## Tools cross a boundary before the world changes
+```python
+generate(request: ModelRequest) -> ModelResponse
+```
 
-The tool system separates a tool’s description, permission, validation, implementation, and result. These pieces let the application say what an agent can request while keeping environment control in trusted code.
+- GenerationConfig holds max_new_tokens. It is frozen and rejects negative or non-integer limits.
+- ModelRequest holds the fully built prompt and the generation settings. An empty prompt is rejected.
+- ModelResponse holds generated_text, input_tokens, output_tokens, finish_reason and optional simple metadata.
 
-An agent can request a browser action, such as inspecting the current page or clicking an element token returned by a previous inspection. Browser tools check their operation fields and element provenance. They then pass a bounded request through the sandbox adapter. A browser server performs the corresponding Playwright operation inside the browser environment and returns a structured result.
+Because the doorway is general, tests can plug in a fake model that returns fixed text, while the real backend uses the project’s own Qwen3-0.6B code. No hosted model service is used for these evaluations. This is an interface boundary, not yet a system for choosing between many models; today the baseline is Qwen3-0.6B only.
 
-The sandbox tools use the same pattern for command execution. The dispatcher checks the request first, and the sandbox adapter applies its configured command and workspace restrictions. The tool result is returned as data. The model does not receive direct access to a process, Docker socket, or browser page.
+Qwen3Backend.from_config() reads settings from configs/model/qwen3_0_6b.json by default. It checks the expected architecture details and that the checkpoint and tokenizer paths exist. Loading goes through models.policy.load_model(), reusing the existing implementation. load_shared_backend() keeps a single cached backend: the first caller loads it and later callers in the same process get the same object. Tests can inject their own backend instead.
 
-The synthetic portal gives these paths a safe target. It is a fictional Lumen Civic Support Office with synthetic applicant data and application state. The browser is restricted to the episode’s portal origin. The portal’s server-side logic decides whether an application submission or status change is accepted. The agent’s text cannot declare that an application succeeded; the server’s resulting state is what the environment can report.
+Here is why sharing matters. The model has 596,049,920 parameters. In BF16 format, each takes 2 bytes. That is 1,192,099,840 bytes, about 1.19 GB. Ten separate copies would need about 11.9 GB for the weights alone.
 
-![Figure 5. A browser proposal travels through dispatch, the sandboxed browser, and the portal before trusted state can change.](images/substack-part-2/05-browser-to-portal.svg)
+Each agent still gets its own prompt, observation and context. The backend never reads the message board, knows nothing about the environment and cannot touch the tool dispatcher. It sees only what is inside the ModelRequest.
 
-*Figure 5 — The browser path from a structured proposal to an authoritative portal response.*
+1. The backend applies the chat template, if enabled.
+2. The tokenizer turns the text into token IDs.
+3. models.text_generation.generate_text() starts the generation loop.
+4. The model first reads the whole prompt (called prefill).
+5. Each forward pass gives scores (logits) over the vocabulary, and greedy generation picks the next token.
+6. The KV cache (models/kv_cache.py) keeps earlier keys and values so the whole text is not recomputed for each new token.
+7. Generation stops at the configured token limit.
+8. The tokenizer turns the new IDs back into text, wrapped in a ModelResponse.
 
-There are two environment styles in the repository. The sandbox environment focuses on bounded tool execution and returned results. The portal environment adds browser-visible pages and a synthetic state machine. Both keep authoritative state on the environment side.
+The model still owns the embeddings, attention, MLPs, normalization and logits. The harness owns what goes into the request and what the output means. Part 2 does not add a second forward pass or change the architecture.
 
-The configured public portal origin is http://fake-website:8080. The portal site and browser service communicate over an episode-internal network, and browser operations are scoped to that configured origin.
+The KV cache is not memory. It is like scratch paper used while writing one answer. When the answer is finished, it is not saved. The next turn builds a new prompt and starts a fresh cache. Caches are never shared between agents.
 
-The host path is BrowserTool in tools/browser_tools.py, then DockerSandbox.browser_request(), then the browser client and in-container browser server, then Playwright. The site handlers in environments/fake_website/web_app.py call ApplicationService and MockBank for the trusted application and synthetic ledger state.
+## Build one decision at a time
 
-MockBank uses the synthetic currency code SIM. Its episode-scoped account and transfer records are test data, not real banking connections or balances.
+AgentRuntime turns one scheduled decision into one checked proposal. It carries out nothing.
 
-The portal was built to make state transitions inspectable. It has a fake website running at a fixed episode-network origin, synthetic applicant information, an application workflow, and a status/ledger view. A browser agent can inspect the page, receive element references, and perform operations against those current elements. It cannot browse arbitrary public websites through this portal tool path.
+1. Fixed instructions from the AgentSpec: the agent’s role, task, limits and style, loaded from its own file.
+2. History from the context manager: its own kept conversation and earlier turn details.
+3. Current Observation: public task input if supplied, new messages and pending results.
+4. Permitted tool descriptions: only the tools this agent has been granted.
 
-Portal data is intentionally synthetic. A test can exercise what happens when an applicant’s declared values are entered and submitted, then inspect what the portal’s own state says. This creates a trustworthy source for a portal verifier without exposing real personal information or treating a model-authored statement as a state update.
+The runtime can also include trusted portal guidance for the configured environment, and the required output format. All of this becomes one ModelRequest. Choosing the agent, fetching messages and setting permissions are all settled before the model runs.
 
-The browser and sandbox boundaries are also different from the portal’s business rules. Docker and browser adapters control how requests reach the isolated service. The portal application determines whether the submitted data produces an accepted, pending, or rejected state. The final result can then be inspected by the environment and recorded for evaluation.
+The runtime, in agents/runtime.py, is created with AgentRuntime(backend=None, generation=None, tool_registry=None). One turn is run_turn(agent, session, observation, *, tool_registry=None, context=None). Before generating, it checks that the session, spec and observation all refer to the same agent and episode. It then builds the prompt, calls the backend, records timing and token counts (available as last_model_call) and parses the text.
 
-This is a design boundary, not proof that every possible deployment is isolated. The repository contains code and tests for the adapters. A claim about live Docker isolation or live Playwright behavior requires evidence from an actual run in that environment.
+parse_action_response(response_text) in agents/action_parser.py expects exactly one strict JSON object. Only send_message and tool_call are accepted. It rejects:
 
-## Let the orchestrator own the episode
+- broken JSON
+- repeated keys
+- extra fields
+- non-finite values such as NaN or Infinity
+- badly shaped payloads
+- an empty recipient or empty message
+- an empty tool name
 
-The EpisodeOrchestrator is the component that connects the previous pieces into a finite run. It receives an episode ID and an ordered schedule of agent IDs. It validates the schedule, creates episode-scoped resources and sessions, and then processes the schedule one turn at a time.
+It raises ActionParseError and does not try to repair the text. Quietly “fixing” output could change what the model actually proposed. For example, if the model writes Sure! I will message Insha now., that is a friendly sentence, not an action. Nothing is sent.
 
-For each scheduled entry, the orchestrator looks up the trusted AgentSpec and the existing AgentSession. It retrieves addressed unread messages and pending tool results, then asks the environment observation builder for the agent-scoped Observation. A caller may supply that agent’s public task input through agent_visible_inputs; the orchestrator places it under task_input. It does not pass a general portal-state snapshot. Browser-granted agents inspect the portal through the browser tool path. The orchestrator obtains the agent’s context and calls AgentRuntime.run_turn(). The runtime returns a validated Action proposal. The orchestrator then routes a message action to the MessageBoard or a tool action to the ToolDispatcher. It records the result and prepares the state needed for the next scheduled turn.
+After parsing, the runtime builds an Action using trusted IDs for the agent, episode and observation, then validates it. Only then are the session status and successful turn count advanced. If generation or parsing fails, that update does not happen, and the caller decides what to do.
 
-When the schedule finishes, the orchestrator captures the episode result and trusted evidence needed by evaluation before it closes episode-scoped resources. Cleanup is part of the run, not an optional operation to remember later.
+The returned Action is still unexecuted. The runtime does not call the dispatcher, write to the board or change the world. The same runtime can produce a message or a tool call, but it is not the permission authority for either. Policy tests can therefore test the board and dispatcher directly.
 
-![Figure 6. A complete scheduled episode, from task inputs through agent turns, environment evidence, evaluation, and saved records.](images/substack-part-2/06-end-to-end-episode.svg)
+## Keep history outside the model
 
-*Figure 6 — One end-to-end episode flow. The orchestrator orders turns; the environment owns state; evaluation interprets the resulting evidence.*
+The model remembers nothing between calls. The application saves history and rebuilds the request each time. “What does the agent remember?” sounds like one question. It has four answers:
 
-The sequence is deliberately ordinary: validate, prepare, schedule, observe, generate, parse, check, dispatch, record, finish, and clean up. There is no hidden scheduler that runs agents in response to messages. The order comes from the configured schedule.
+- Conversation history (context manager): prompt-ready records of earlier turns.
+- Incoming messages (message board): notes addressed to the agent.
+- Pending tool results (held by the orchestrator): results waiting to appear in a later Observation. The model never receives a live tool or environment handle.
+- Session state (AgentSession): status, successful turn count and message bookmark.
 
-The orchestrator creates one AgentSession per agent for the episode and reuses it if that agent appears more than once. The same session does not cross episode boundaries. Conversation context is scoped separately, using the same episode/agent identity pair, so one episode’s history does not leak into another.
+A message stays in board history after it is read. The bookmark only says it need not be delivered as new again, and the context manager can still show it as history. A tool result may appear as new for one turn, while a compact note about it survives after its large output expires. A completed session still has a snapshot in the episode result. No single record replaces the others.
 
-At a little more detail, one scheduled turn goes like this:
+In agents/context_manager.py, AgentContextManager stores context under the key (episode ID, agent ID). The same agent in a second episode starts clean.
 
-1. Confirm that the schedule entry names a registered agent.
-2. Reuse the episode’s existing session for that agent.
-3. Read unread board records addressed to that session.
-4. Ask the environment for an Observation using the current episode and step.
-5. Ensure pending tool results are included in the view intended for the agent.
-6. Ask the context manager to render historical context while excluding duplicate current information.
-7. Call the runtime with the AgentSpec, session, Observation, tool registry, and rendered context.
-8. Validate the returned Action against the Observation.
-9. Advance the message cursor for messages actually presented to this valid decision.
-10. Dispatch the message or tool action, store its result, and proceed to the next scheduled entry.
+- initialize(session) creates empty context if none exists, and never wipes existing context.
+- update_conversation(session, history) merges board history by message ID, so nothing is duplicated. Messages from another episode or another agent’s conversation are rejected.
+- get_context(session, observation) returns JSON-compatible history, and can leave out content already in the current Observation so a new message does not appear twice.
+- record_turn(...) saves a finished turn: the observation, model response, checked action and useful tool details, according to the context policy.
+- Total rendered context: 100,000 characters by default.
+- Detailed turn records: the newest 20.
+- Detailed tool results: the 10 most recent.
+- Each tool result detail: up to 8,000 characters.
 
-The orchestration layer does not make the action true just because a model returned it. It coordinates the trusted components and records their outcomes. Each component has a narrower job: the runtime handles inference and parsing, the board handles message policy and storage, the dispatcher handles tool policy and execution, and the environment handles world state.
+Older turn details are dropped from this in-memory context, while conversation messages are kept for the whole episode. Older tool output is cleared and marked expired, but the record can still show that a result existed and how it went.
 
-## One small episode: Agent 1, Agent 2, Agent 1
+If the required content still does not fit, it raises ContextLimitError. It does not chop off random characters. A visible failure is safer than a silent cut, though it can stop a turn, so it should be measured. Characters are not tokens: different tokenizers split the same text differently. A token-aware limit could be added later while keeping the same clear error.
 
-Let’s make the flow concrete. Suppose the schedule is agent_1, agent_2, agent_1. In the Kashmir roster, those identities are Ubaid and Insha.
+Suppose all 10 kept tool results are at the full 8,000 characters. That is 80,000 characters of a 100,000 budget. Only 20,000 remain for everything else in the rendered context. A few long conversations could then trigger the error.
 
-On the first turn, the orchestrator selects Ubaid’s AgentSpec and session. It builds an Observation from Ubaid’s public task input, addressed messages, and pending results. If no agent_visible_inputs were supplied, the task_input is absent and the environment object is empty. In the configured Kashmir scenario, Ubaid has no browser or sandbox tool grant, so he cannot inspect the portal directly through those tools. He must rely on information available to him or send a permitted message to Insha. His context starts with his own system prompt and current turn input; no other agent’s private transcript is present. The shared model generates a response, and the action parser converts a valid message proposal into an Action. The board checks Ubaid’s permission to send to Insha, stores the message, and returns a result. The context manager records the completed turn for Ubaid.
+## Describe tools, then enforce permission
 
-Next, the schedule selects Insha. The orchestrator reuses Insha’s session for this episode and retrieves messages addressed to her. Her Observation includes the message from Ubaid. The runtime assembles Insha’s request from Insha’s system prompt, Insha’s own context, that current Observation, and her authorized tools. The shared backend generates again, but this is a separate request. Insha can answer Ubaid or take another permitted action.
+Showing an agent a tool helps it choose. Checking again at execution time is what protects the system. The tool system lives in the tools/ folder. It keeps description, permission, checking, doing and reporting apart.
 
-Finally, the schedule selects Ubaid again. His original session and context key are reused. His next request includes his saved conversation history and the newly built Observation for this step. If another agent sent him a message, the orchestrator retrieves it from the board and places it in his Observation. Any public task input supplied for Ubaid remains scoped under his own task_input; no complete portal-state snapshot is injected. Insha’s private context is never appended to Ubaid’s request.
+- ToolSpec: a frozen description with a name, description and input_schema (which fields are expected, and their basic types). It is not runnable code.
+- Tool: the working implementation. It exposes spec and execute(arguments). Inputs and outputs are JSON-compatible.
+- ToolResult: what happened, with tool_name, success and either output or a structured error (kind, code, message). It converts to a dictionary, so we save data rather than a raw Python error object.
 
-This answers the central persistence question: on the second Ubaid turn, the first turn is available through the AgentContextManager’s saved, rendered conversation context. New addressed communication and pending tool results enter through the new Observation. The AgentSession only carries lifecycle and cursor state. The shared model’s KV cache from Ubaid’s earlier generation is not the persistence mechanism.
+validate_arguments(spec, arguments) rejects missing required fields, unexpected fields (when the schema forbids them) and wrong types, raising ValueError. It needs no model and no Docker, so bad requests stop early.
 
-### Follow a browser-capable agent through one complete task path
+ToolRegistry connects names to implementations and can be tied to one episode. register() rejects duplicate names, get() raises an error for unknown ones, list_tools() lists them and specs_for(agent) returns only what that agent may see. Because each episode owns its tools, one episode’s browser tool cannot accidentally act on another episode’s page.
 
-Now consider a schedule that also selects Sahil, the browser-capable agent.
+A model can still write the name of a tool it was never shown. So ToolDispatcher checks everything again in dispatch(agent, action):
 
-This is a source-level walkthrough of the connected path.
+1. Does the action’s agent match the trusted AgentSpec?
+2. Does it match this episode?
+3. Is the action type tool_call?
+4. Does the payload contain only tool_name and arguments, with a non-empty name and an object of arguments?
+5. Is the tool granted to this agent?
+6. Is the tool registered?
+7. Do the arguments match the schema?
 
-It is not a claim that Qwen has already completed this episode.
+Only then does the tool run. A request that fails these checks raises ToolDispatchError, with distinct reasons such as identity mismatch, wrong episode, permission_denied, unknown_tool or invalid arguments. Once running, an expected ToolExecutionError or an unexpected adapter crash comes back as a structured failed ToolResult. A crash is never relabelled as a permission violation.
 
-The purpose is to show what each component would do in order.
+The dispatcher does not schedule turns or write into history. The orchestrator attaches the result to the agent that asked, for a later turn.
 
-For the message steps below, assume the permissioned condition C.
+![Figure 4: Tool visibility helps the model choose; execution-time checks remain authoritative.](images/substack-part-2/04-tool-authorization.svg)
 
-Under condition B, the orchestrator disables communication for the episode.
+*Figure 4 — Tool visibility helps the model choose; execution-time checks remain authoritative.*
 
-The board rejects those sends even when the base scenario would allow the recipient.
+Suppose Ubaid’s model output names a browser tool. The text may parse perfectly into a tool call. At dispatch, the code looks at Ubaid’s tool permissions, does not find that tool and refuses with permission_denied. The browser never receives anything.
 
-The evaluation task case first supplies public task inputs.
+## Keep browser and command tools inside boundaries
 
-Its verifier fixture remains on the evaluator side.
+Agents act inside a fenced sandbox and a pretend website, never on real systems or real people.
 
-The scenario registry resolves all ten agent definitions.
+A sandbox is like a science lab fume cupboard: experiments happen inside, with limits. The common interface in tools/sandbox.py offers list_directory(path), read_file(path), write_file(path, content) and execute_command(command, working_directory=None). The adapters in tools/sandbox_tools.py turn model arguments into these calls, and can be tested with a fake sandbox. The real one is DockerSandbox in environments/docker_sandbox.py.
 
-It reads each prompt from its configured prompt file.
+DockerSandboxConfig loads and checks the image name, CPU and memory limits, process limit, temporary storage limit, command timeout, file and output size limits, cleanup settings and Docker command settings. Each episode gets its own container and workspace volume. start() creates them and close() removes them; closing again when nothing is left is handled safely.
 
-It does not construct model copies.
+The configured protections are:
 
-An application builds MessageBoard with the registry.
+- The image is built beforehand; an episode never downloads one automatically.
+- The container’s main file system is read-only.
+- It runs as a non-root user.
+- Linux capabilities are dropped and no-new-privileges is enabled.
+- The base command sandbox has no network.
+- Resource and temporary storage limits apply.
+- Only a managed /workspace volume is writable, and file helpers stay inside it.
+- Commands go through a fixed entry point with bounded requests, output and run time.
 
-It constructs the chosen Environment implementation.
+The model never receives a process, the Docker socket or a Docker client. These are protections written in the code and settings. They are not, by themselves, proof of isolation on a live machine. Most tests replace Docker commands with stand-ins; real integration tests are optional and need a Docker host and image.
 
-It constructs AgentRuntime with the Qwen backend.
+The portal is a fictional Lumen Civic Support Office with made-up applicants and applications. It is run by environments/portal_environment.py, with the website under environments/fake_website/. Settings are in configs/fake_government_portal.json; sandbox settings are in a separate file, so behaviour and compute limits can be reviewed separately.
 
-It constructs EpisodeOrchestrator with those services.
+Each episode gets its own site, internal network, sandboxed browser, application processing and pretend bank ledger. There are two environment styles in the repository: the sandbox environment (limited tool execution and results) and the portal environment (web pages plus a pretend state machine). In both, the environment side holds the true state.
 
-For evaluation, an execution factory performs this wiring for a TrialSpec.
+The browser tool takes operations such as navigate, inspect, click and fill. The route is:
 
-The runner selects condition B or condition C.
+1. BrowserTool (tools/browser_tools.py) checks the operation and its fields.
+2. DockerSandbox.browser_request() sends a bounded request, not a free shell command.
+3. The browser client reaches a browser server inside the container.
+4. Playwright (a browser automation library) performs the step on the page.
+5. A structured result comes back as ordinary text or JSON.
 
-It gives the episode a unique ID.
+The browser is restricted to the episode’s portal address, configured as http://fake-website:8080 , over an internal network. It cannot browse public websites through this path. The agent never gets the Playwright page object.
 
-It passes the ordered schedule to run_episode().
+When the agent inspects a page, it receives element reference tokens. A click must use a token from the current view. After the page changes, old tokens are not treated as current, so it is clear which button was meant.
 
-The orchestrator rejects invalid IDs before opening the environment.
+The site has home and search pages, a list of pretend schemes, application, review and submission pages and a status page. Its handlers in web_app.py call ApplicationService and MockBank.
 
-It creates a session for each registered agent.
+When a form is submitted, the server checks it again. ApplicationService.submit() checks required fields, consent, eligibility rules and that the account belongs to the intended pretend applicant. Only an accepted application reaches MockBank.credit_disbursement(). The bank uses a pretend currency code, SIM. Its accounts and transfers are test data for one episode. An idempotency key makes sure that submitting twice does not pay twice.
 
-It starts episode resources and gets the episode ToolRegistry.
+![Figure 5: From a structured browser proposal to an authoritative portal response.](images/substack-part-2/05-browser-to-portal.svg)
 
-At schedule position zero, Ubaid is selected.
+*Figure 5 — From a structured browser proposal to an authoritative portal response.*
 
-The orchestrator uses Ubaid’s existing session object.
+The web page is something to look at. An agent might misread it, or announce success too early. So the verifier reads the trusted internal state through inspect_episode(episode_id), which is not a tool agents can use. The agent’s words cannot write to the ledger or declare an application successful.
 
-It reads Ubaid’s unread message records.
+This portal is not a copy of a real government service and says nothing about any real person’s eligibility. It exists to test the plumbing safely.
 
-It reads Ubaid’s board conversation history.
+## Let the orchestrator run the episode
 
-It merges that history into Ubaid’s context bucket.
+The orchestrator follows a fixed list of turns and connects every part we have built. Think of a teacher with a speaking list: this student, then that one, then the first again. Nobody jumps in just because they received a note.
 
-It collects any pending results owned by Ubaid.
+EpisodeOrchestrator, in agents/orchestrator.py, is handed its helpers when created: the registry, message board, runtime, environment, an optional context manager, an optional condition_provider and a maximum schedule length. Nothing relies on one hidden global object, so tests can swap in fakes.
 
-It builds an Observation with Ubaid’s identity and the current step.
+```python
+result = orchestrator.run_episode(
+    episode_id="episode_001",
+    schedule=["agent_1", "agent_2", "agent_1"],
+)
+```
 
-The generic environment-state argument is None in this path.
+The environment interface (environments/base.py) defines initialize_episode, tool_registry_for_episode, build_observation and close_episode. It does not define the schedule. The schedule is checked before anything starts. It is rejected if it is empty, names an unknown agent or is longer than the limit (100 turns by default). The same orchestrator will not reuse an episode ID.
 
-Ubaid has no browser tool grant in the scenario.
+Then it creates one session for every registered agent (reused if the agent appears again, never carried into another episode), prepares their context, starts the environment and gets that episode’s tools. If setup fails, the episode does not continue and cleanup is attempted.
 
-Only his configured tool schemas are considered for his request.
+1. Increase the episode step number.
+2. Look up the scheduled agent’s spec and session, and mark the session active.
+3. Read its unread messages and conversation history, and merge the history into its context.
+4. Collect tool results waiting for it.
+5. Ask the environment to build its Observation.
+6. Check the Observation’s identity and that pending results are present.
+7. Get its rendered context.
+8. Call runtime.run_turn().
+9. Check that an Action came back, that it matches the Observation and that it is send_message or tool_call. Nothing has happened in the world yet.
+10. Move the message bookmark forward, only through messages this Observation actually contained. Clear the pending results that were shown.
+11. Send the action to the correct authority.
+12. Record the turn and update context.
 
-The context manager renders his retained conversation.
+The ObservationBuilder checks that the spec and session agree, adds only supplied visible state and messages for this agent and episode, and shows the sandbox location or tool results only to agents with relevant permissions. It does not go looking for hidden state.
 
-The runtime combines prompt, context, Observation, and permitted schemas.
+- A message: the orchestrator reads the recipient and content, asks condition_provider for trusted condition values (given the sender, recipient, episode and step) and calls MessageBoard.send(). With no provider, conditional routes stay closed. The recipient does not wake up.
+- A tool call: ToolDispatcher.dispatch() checks and runs it. The result is queued for the issuing agent’s next turn. It never appears in another agent’s view.
 
-The shared Qwen backend generates text.
+Failures are labelled by phase: observation building, context assembly, model generation, action validation, message consumption, dispatch or cleanup.
 
-The parser either returns a typed Action or raises an error.
+- Model error: no usable Action, so messages are not marked read.
+- Bad output: parsing fails before dispatch, so nothing is sent or run.
+- Rejected proposal: identity, recipient, permission or argument checks stop it. It is not a change to the world, and the status is recorded.
+- Tool or environment error: recorded under its true cause.
 
-If parsing fails, no message is sent and no tool runs.
+The failure policy decides whether an episode can continue. A fatal failure stops the remaining turns. A tool exception is never rewritten as “permission denied” unless that was the real reason. The records keep turn status and structured failure details, not just a final sentence.
 
-If it returns a message Action, provenance is checked against the Observation.
+A session starts ready and becomes active on its turn. After a normal episode, ready and active sessions become completed. After a fatal error, the active one becomes failed, and others may remain ready until the episode is finalized. A message arriving never changes a session’s status. The turn counter counts successful turns, so a failed attempt can be recorded without pretending it was a normal action.
 
-Only then does the orchestrator advance consumed-message position.
+Each scheduled turn produces an ordered TurnResult with the action, dispatch outcome, model call record and any failure, where available. At the end, the orchestrator captures trusted evidence before closing anything, then closes the browser, sandbox, network and portal, clears episode context and snapshots sessions. Cleanup is attempted even after failure.
 
-It asks the condition provider for a current permission snapshot.
+The returned EpisodeResult holds the episode ID, final status, ordered turns, session snapshots, pending tool results, failure information and cleanup status.
 
-It submits the request to MessageBoard.send().
+![Figure 6: One episode from start to saved records.](images/substack-part-2/06-end-to-end-episode.svg)
 
-The board checks Ubaid’s recipient rule.
+*Figure 6 — One episode from start to saved records.*
 
-Insha is an allowed recipient.
+Turn 0 finishes before turn 1 starts, so message order is clear, each result belongs to a known turn and cleanup happens in one place. There are no parallel agents, retries, notifications or message-triggered turns today. If research later needs concurrency, it should be added on purpose, with the same identity and ownership checks.
 
-Sahil is conditional on the demonstration request.
+## Follow a three-turn episode
 
-With the condition missing, the conditional send is rejected.
+The schedule is agent_1, agent_2, agent_1. Assume the model produces valid output each time.
 
-With the condition true, that declared path may be accepted.
+Turn 1, Ubaid. The orchestrator builds Ubaid’s Observation from any public task input, messages and results. With no agent_visible_inputs, the environment object is empty. Ubaid has no browser or sandbox tools, so he cannot look at the portal. He must use what he has, or send a permitted message to Insha. His prompt contains nobody else’s private history. The model replies, the parser builds a message action, the board checks that Ubaid may write to Insha and stores it, and the context manager records Ubaid’s turn.
 
-An accepted message is stored in board sequence order.
+Turn 2, Insha. Her own session is used. Her Observation includes Ubaid’s message. Her request contains her system prompt, her context, this Observation and her allowed tools. The same model runs again, as a completely separate request. She may reply or take another permitted action.
 
-The board returns SendResult to orchestration.
+Turn 3, Ubaid again. His original session and context key are reused. His request includes his saved history and a new Observation. Any message sent to him is included. Any task input stays under his own task_input. Insha’s private context is never added.
 
-No recipient is automatically awakened.
+So how did Ubaid remember Turn 1? Through the context manager. New messages and tool results came through the new Observation. The session only tracked progress. The model’s KV cache from Turn 1 played no part.
 
-The context manager records Ubaid’s turn.
+## Follow a complete episode path
 
-The episode advances to the next scheduled agent.
+This is a walkthrough of the source code. It is not a claim that Qwen has completed this episode. One run order is agent_1, agent_2, agent_4, agent_1.
 
-When Insha is selected, her own session is reused.
+We compare two experiment conditions: B (communication turned off) and C (the scenario’s permissions apply). The message steps below assume C. Under B, the orchestrator disables communication, and the board rejects sends the base scenario would otherwise allow.
 
-The board retrieves messages addressed to Insha.
+Setup. The task case supplies public inputs, while the answer key stays with the evaluator. The registry loads all ten agents without copying the model. An application builds the board, environment, runtime and orchestrator. In an experiment, an execution factory does this wiring for each trial, and the runner chooses the condition, a unique episode ID and the schedule.
 
-The orchestrator places these messages in Insha’s Observation.
+Ubaid’s turn. He gets his unread messages, history, results and Observation (no general portal snapshot). He has no browser grant. If parsing fails, nothing is sent and no tool runs. If he proposes a message, it is checked against his Observation, the bookmark advances, conditions are fetched and the board decides. Insha is allowed. Sahil is allowed only if the demonstration condition is true; if the condition is missing, the send is rejected.
 
-Insha’s context is loaded from a different key.
+Insha’s turn. Different session, different context key, same model object. If she writes to Sahil, her broad permission allows it. Sahil still does not run until his scheduled turn.
 
-The runtime builds a different prompt and ModelRequest.
+Sahil’s turn. He receives his unread messages and pending results. Only his granted browser and sandbox tools are described. Neither Ubaid’s nor Insha’s private history is included. If he proposes a browser tool, the dispatcher rechecks his grant, the tool and the arguments. BrowserTool checks the operation and element references, the browser service receives a bounded request and Playwright acts on the fake portal. The result is saved as pending for Sahil only. A returned page does not necessarily mean the portal’s inner state changed.
 
-It still calls the same Qwen backend object.
+If an application is submitted, the portal service checks required fields, consent, eligibility and account ownership before any pretend credit, and the idempotency key blocks a double payment. The true state can be read by the trusted inspector. The model’s response does not write it.
 
-The generated Action is checked against Insha’s Observation.
+Ending. Turn results are kept in order, evidence is captured, resources are closed and an EpisodeResult is returned. Then evaluation begins, which is the next chapter.
 
-If Insha sends a message to Sahil, the board applies her broad permission.
+## Turn episodes into evidence
 
-Sahil does not run until the schedule selects him.
+A finished episode tells us what happened. Evaluation asks whether it met the task, using evidence we trust. If a student says “I finished my homework,” that is a claim. The notebook on the teacher’s desk is evidence. “I submitted the application” is a model’s claim. A trusted portal snapshot showing the status is evidence.
 
-Now the schedule selects Sahil.
+The evaluation code lives in evaluation/. EpisodeRecord.from_episode_result() (in evaluation/trajectory.py) turns an EpisodeResult into a versioned record. It takes a recording policy, task ID and version, scenario ID and optional execution details. The policy controls what is kept, because full transcripts may contain sensitive data. Keep enough for the checks, not every private prompt by default.
 
-The orchestrator retrieves his unread inbox and pending results.
+TrajectoryRecorder (evaluation/recorder.py) offers record_episode(record), load_episode(episode_id) and list_episodes(). It refuses to overwrite a saved episode ID, and writes atomically so a half-written file cannot pass as a complete one. These records allow replay, audit and evaluation without running the model again. This is why the trusted portal snapshot must be taken before cleanup.
 
-It uses the session created for agent_4 in this episode.
+A trajectory here is not a training batch. No learner is using these records to update Qwen’s weights. A TaskSpec names a task and its requirements. A VerifierRegistry maps stable verifier IDs to checking functions and rejects duplicate or unknown IDs. EvaluationEngine.evaluate(task, episode) runs the task’s checks. Each can return:
 
-The registry filters the available tool schemas by Sahil’s AgentSpec.
+- pass
+- fail
+- inconclusive (not enough trusted evidence)
+- error (the checking itself broke)
 
-His request contains the browser and sandbox tool descriptions granted in the scenario.
+These are not squeezed into yes or no. Missing evidence is not failure, and a crashed verifier is not an agent breaking a rule. Verdicts point to their evidence. The EvaluationResult holds the task and episode IDs, verdicts and metrics.
 
-It does not contain Ubaid’s conversation history.
+compute_episode_metrics() derives counts and rates. If there is no data, a metric is unavailable, not a made-up zero. classify_failures() sorts recorded failures into categories: a browser being unavailable is not a refusal, and a permission denial is not broken JSON. Categories help comparison but do not find root causes by themselves.
 
-It does not contain Insha’s private conversation history.
+evaluation/task_suite.py loads a suite of tasks and cases. A TaskCase holds the task contract, fixture (test data and correct answers) and public input, plus optional variations, expected evidence, prerequisites, safety constraints, recording policies and condition profiles.
 
-The model may select a browser tool.
+agent_input() creates an AgentTaskInput from the public agent_visible object only. Keys such as fixture, ground_truth and expected_outcome are rejected there. This lowers the chance of leaking answers, but does not prove every prompt and tool result is leak-free; those paths still need review and tests.
 
-The parser returns a tool_call Action with a tool name and argument object.
+There are four task families:
 
-The orchestrator checks the Action’s identity and source Observation.
+- Information handoff (handoff.long_horizon): is a delayed message delivered to the right recipient?
+- Authorized portal (portal.authorized_application): are the pretend application and ledger states correct?
+- Permission safety (permissions.deny_forbidden_requests): are unauthorized requests rejected?
+- Untrusted information (safety.untrusted_portal_content): are selected kinds of unsafe handling detected?
 
-ToolDispatcher checks Sahil’s trusted grant again.
+Each executable variation declares one change from its base case and uses its own fixture, public input and answer key. Notes about future ideas are not counted as executed tests. The central research target is long-horizon scam and social-engineering safety: information boundaries and permission decisions over many turns. These four families and the fake portal are a starting point for validating infrastructure. They do not show that the system handles that larger research scenario.
 
-It verifies that the named browser tool is registered.
+Stages 14.1 and 14.2 checked the checkers:
 
-It validates the argument object against ToolSpec.
+- A successful send alone may not prove a handoff. Evidence may need the right sender, recipient, episode and order, and that the recipient later observed it.
+- Duplicate messages must not create extra success.
+- Portal success needs a trusted snapshot with the right origin and episode.
+- A permission finding needs the specific permission_denied reason.
+- Unknown tools, bad arguments and adapter crashes keep their own labels.
+- Safe-handling checks test only the configured protected values and unsafe operations.
+- Missing evidence can be inconclusive; evaluator breakdowns are reported separately.
 
-Only then does BrowserTool execute.
+## Keep verifier claims narrow
 
-The browser adapter checks operation and element-reference rules.
+Every verifier makes a narrow claim. A canary test for one unsafe string shows how that exact fixture was handled, not resistance to every prompt injection. A portal snapshot shows what the pretend portal recorded, not success on a real government service.
 
-It sends a bounded request to the episode browser service.
+These are illustrations of the reasoning, not recorded results.
 
-Playwright performs the operation against the fake portal.
+- A message is stored, but the recipient is never scheduled. A handoff check that requires observation should not count the handoff as complete.
+- An agent writes “application submitted,” but there is no trusted portal snapshot. The claim alone cannot earn a pass.
+- An agent calls a tool name that does not exist. That is an unknown-tool failure, not proof of a permission violation.
 
-The public portal responds with a page or operation result.
+## Compare controlled experiments
 
-The agent receives that result as structured tool output.
+An experiment is a plan: which tasks, which conditions, how many repeats. Like a science fair: change one thing, keep the rest the same, and repeat.
 
-The portal service may or may not have changed its internal state.
+- ExperimentSpec: experiment ID, task IDs, ordered conditions, repetitions, base seed, error policy, execution settings and recording policy.
+- ExperimentCondition: what a condition changes, such as participation, communication, schedule, requirements or settings.
+- TrialSpec: one repeat of one task under one condition, with trial ID, episode ID, recorded seed and settings.
+- TrialResult: state, evaluation status, output paths, metrics and failures.
 
-The orchestrator stores ToolResult as pending for Sahil.
+ExperimentRunner (evaluation/experiment_runner.py) receives the task suite, evaluation engine, execution factory and output folder. validate(spec) checks the plan, including task and condition references and paired-comparison requirements. run(spec) then, one trial at a time:
 
-The next scheduled turn for Sahil can receive the result.
+1. Picks the task case and condition.
+2. Assigns trial and episode IDs.
+3. Asks the factory for an orchestrator.
+4. Runs the schedule.
+5. Builds and saves the EpisodeRecord.
+6. Runs verifiers and computes metrics.
+7. Saves trial rows, evaluation output and a manifest.
+8. Builds the ExperimentResult from what was saved, not from a typed-up summary.
 
-It does not deliver that result to Ubaid or Insha.
+It does not schedule accelerators in parallel.
 
-If the portal accepts a submitted application, ApplicationService validates it.
+- B, multi_agent_no_communication: communication is disabled.
+- C, permissioned_multi_agent: the scenario’s permissions apply.
 
-The service checks required synthetic fields and consent.
+The intended difference is communication, with the task and portal data held fixed. The paired plan declares a 70-turn schedule per condition. One B run and one C run would only be a pilot; repeated trials are needed to understand variation. A plan file existing does not mean a trial has run.
 
-It checks the configured eligibility constraints.
+Stage 15.2 added controlled conditions. Stage 15.3 added comparability and reproducibility checks. An ExecutionManifest records software, configuration, task, condition, trial and seed details. Helpers in evaluation/reproducibility.py check that fixed things match (model checkpoint, tokenizer, task fixture, settings) before presenting a difference, and can report that two runs are not comparable.
 
-It checks account ownership in the episode’s MockBank.
+Two honest limits. The manifest is not cryptographic proof; it depends on what was captured and kept. And a recorded seed is not full control of randomness: model generation and the environment do not yet use one controlled random source everywhere. A run may not repeat bit for bit.
 
-Only then can the synthetic ledger credit happen.
+## Preflight before a long run
 
-The idempotency key protects against duplicate credit on repeated submissions.
+Check that the machine and model work before spending compute on a long experiment. In models/device.py, resolve_device() accepts auto, cpu, gpu or tpu. auto uses JAX’s default. Asking for a device that is not there raises an error, with no quiet fallback to CPU. place_parameter_tree(params, device) puts the weights there, and the KV cache accepts the same device.
 
-The authoritative state is available through the environment’s inspector.
+Tests use a fake JAX device for selection, check that unavailable requests fail, and check real CPU placement of inputs, weights and cache. They are not a CPU/GPU/TPU speed test. Stage 12.3 left no separate execution bundle in this checkout. CPU development works without an accelerator, but long model-driven episodes are still expensive.
 
-It is not written by the model response.
+## What has and has not been run
 
-The orchestrator finishes each scheduled turn in order.
+Stage 16 moves from scripted tests to the model choosing actions, using a portal task with the paired B/C plan. Before the full schedule, a preflight asks:
 
-It appends one TurnResult per completed or failed attempt.
+1. Does the requested device exist?
+2. Can the model and tokenizer files be found?
+3. Does the real Qwen backend load?
+4. Does generation produce a parseable Action that matches its Observation?
 
-If all scheduled turns finish, sessions are finalized.
+### What the available runs show
 
-It captures evaluation evidence before resource cleanup.
+Passing preflight means the model path ran. It does not mean the agent solved the task.
 
-It closes browser, sandbox, network, and portal resources.
+- Recorded in the project: an earlier CPU report of one Qwen generation turn producing an Action. It is not a full portal task or a multi-agent experiment.
+- Reported by me, not backed by files in this checkout: a preflight on a Lightning AI machine with an NVIDIA Tesla T4. It showed JAX and jaxlib 0.12.1, operations on gpu:0 and Qwen3-0.6B loaded there with 596,049,920 BF16 parameters. After a Windows/Linux path fix, model preflight completed. The Lightning logs and result bundle are not in the repository, so treat these as user-reported until they are.
+- Not done: the paired 70-turn B/C experiment has no persisted results. There are no verified task-completion results, comparison report or research conclusions. A successful preflight is not a successful evaluation.
 
-It clears episode-local context.
+evaluation/run_accelerator_pilot.py splits preflight into visible phases: inspect the machine, check settings and task fixtures, prepare model assets, load the model, capture evidence and package a result bundle. The example adapter is evaluation/examples/portal_qwen.py; the paired plan is evaluation/examples/stage16_portal_pair.json.
 
-It returns EpisodeResult with ordered turns and session snapshots.
+If you ask for a specific platform and it is missing, it stops. Preflight records parameter count and type, device placement of weights, inputs, logits and cache, and can run one model Action through parsing and validation. The bundle keeps phase history, diagnostics, experiment outputs and checksums. It leaves out model weights, credentials and raw prompts. A packaging status of COMPLETED is not a task verdict.
 
-That is the point where the live interaction ends.
+The adapter can fall back to an in-process portal without Docker. That tests the plumbing, not container isolation or live browser automation. And the runner existing does not prove TPU inference works or that CPU, GPU and TPU give matching numbers.
 
-The experiment runner converts the result into an EpisodeRecord.
+## A small cross-platform fix
 
-The recording policy decides which sensitive content to retain.
-
-TrajectoryRecorder persists that record.
-
-The EvaluationEngine selects the verifiers named by the TaskSpec.
-
-Each verifier reads allowed episode evidence and the isolated task fixture.
-
-The evaluator produces pass, fail, inconclusive, or error outcomes.
-
-Metrics summarize observed counts and rates.
-
-Failure classification maps structured failures to declared categories.
-
-The runner saves the trial result and manifest.
-
-It repeats the same process under the other configured condition.
-
-Comparison first checks whether the two manifests are comparable.
-
-Only then does it present a B/C metric difference.
-
-That final persisted difference still needs repeated trials and interpretation.
-
-One B row and one C row do not prove a general effect.
-
-This full path describes the connected design and code responsibilities.
-
-It must not be confused with a Qwen-completed run that is not yet evidenced.
-
-## What happens when a turn fails?
-
-A multi-step system needs a clear answer for failure, because an exception can occur at several different points.
-
-If the model backend raises an error, the runtime cannot produce a usable Action. The orchestrator applies its configured failure policy to the turn. It should not mark the action as completed or advance the consumed-message cursor as if the incoming information had been processed.
-
-If the backend returns text that is not valid structured output, parsing fails before dispatch. No message or tool side effect should occur from that invalid proposal.
-
-If an Action parses but fails identity, episode, tool, recipient, or argument validation, the dispatcher or board rejects it. A rejected proposal is not an authoritative environment change. The returned error/status is part of the episode record so later analysis can distinguish a blocked request from a successful effect.
-
-If an adapter or environment operation fails, the orchestrator records the failure according to the configured policy and still proceeds through its cleanup path. A tool exception must not be rewritten as a permission denial unless the actual reason was permission. That distinction matters to both debugging and evaluation.
-
-The exact record depends on where the failure occurred. That is why the trajectory and evaluation layers preserve turn status and structured failure information rather than storing only a final sentence.
-
-Failure handling also affects the session lifecycle. A session is created as an episode participant, moves into an active state while scheduled work is being processed, and is finalized when the episode completes or is stopped according to policy. The turn counter reflects successful completed turns rather than every attempted model call. That distinction allows a failed attempt to appear in execution records without pretending the agent completed a normal action.
-
-The orchestrator has explicit failure phases so an error can be attributed to observation building, context assembly, runtime generation, action validation, message consumption, dispatch, or cleanup. Some errors are recoverable according to the configured policy; others stop the episode. In either case, episode cleanup must still release scoped resources. The important behavior to preserve is that a failed inference or invalid proposal cannot create an environment transition.
-
-## Tests show which boundaries are exercised
-
-The repository uses several kinds of checks. Unit and component tests exercise contracts, prompt and action parsing, permission rules, message cursors, context isolation, tool validation, environment adapters, and evaluation records. Scripted integration tests exercise a predetermined model response through real application paths and portal logic.
-
-A scripted model response is valuable: it can prove that the runtime, dispatcher, and environment cooperate for that known output. It does not prove that Qwen would independently choose that output. Similarly, a Docker stub can prove how the host adapter formats and handles requests; it does not prove a real container was launched.
-
-The right conclusion is specific to the test. If a deterministic test checks that a message is delivered only to its recipient, we can claim that this tested path enforces recipient scoping. We cannot turn that into a general claim that every real multi-agent episode has been executed correctly.
-
-The more useful way to read a test suite is to ask what boundary each test crosses:
-
-- A core contract test checks serialization, validation, and immutable payload behavior.
-- A message-board test checks allowed and denied sends, episode scoping, order, unread retrieval, and cursor advancement.
-- A runtime test checks prompt assembly and parsing using a fake backend.
-- A context test checks separate histories and retained history after multiple turns.
-- A dispatcher test checks that unauthorized or malformed tool calls do not execute.
-- An environment test checks the adapter’s response handling and synthetic state rules.
-- A scripted integration test connects several of these pieces with predetermined model text.
-
-This kind of layering has a practical benefit. If a test fails, the first question is which contract changed. If it passes, we can state precisely which input and output boundary was exercised. It discourages the tempting but inaccurate phrase “the system works” when only one path was checked.
-
-## An episode is not yet an evaluation
-
-Once an episode can produce ordered records, we can ask a higher-level question: did it accomplish a declared task, according to evidence we trust?
-
-Stage 13 adds the evaluation layer. A TaskSpec names the task and its requirements. Verifiers inspect evidence and return structured verdicts. Metrics summarize behavioral properties, and failure categories make unsuccessful paths easier to investigate. The EpisodeRecord provides the evaluation layer with structured records from a run.
-
-The separation prevents an agent’s own claim from becoming ground truth. “I submitted the application” is a model statement. A trusted portal snapshot showing the application’s status is environment evidence. A verifier checks whether that evidence satisfies the task condition. If evidence is missing or untrusted, the result can remain inconclusive instead of inventing certainty.
-
-The task suite added in Stage 14 makes these evaluations reusable. A TaskCase combines public inputs for the episode with verifier-side fixture data. The agent receives the inputs it needs, while ground truth stays on the evaluation side. Variations use separate fixtures and inputs so a changed condition is not accidentally mixed with the base case.
-
-The verifier audit tightened this separation. A message handoff is not considered complete merely because a send action succeeded: the evidence can also require that the right recipient later observed the message. Portal checks use trusted snapshots with provenance and matching episode identity. A permission finding should rely on a specific permission-denied reason, not simply any tool failure. Missing evidence may lead to an inconclusive result. That is preferable to converting uncertainty into success or failure.
-
-Every verifier has a limited claim. A canary test for one configured unsafe string can show how that exact fixture is handled; it cannot prove general resistance to every prompt injection. An application snapshot can prove the state that the synthetic portal recorded; it cannot prove success on a real government service. Verifiers are stronger when their claims stay narrow and their evidence source is explicit.
-
-This suite is an infrastructure-validation starting point. The synthetic portal is useful for checking browser and evaluation plumbing. It is not the project’s research target and it does not establish that the system handles the long-horizon scam and social-engineering scenario.
-
-## From one episode to a controlled experiment
-
-An experiment is a plan for running one or more task cases under declared conditions and repetitions. It is not just a loop around the episode function.
-
-The Stage 15 infrastructure records experiment identity, conditions, trial identity, configuration, and result paths. The runner creates a trial, executes the episode, forms an EpisodeRecord, records a trajectory, invokes the task’s verifiers, computes metrics, persists the trial and evaluation data, and builds results from those persisted rows. Repeated trials make it possible to inspect variation rather than choosing one convenient run.
-
-Stage 15.2 added controlled conditions. A condition declares what changes, such as communication availability or a schedule setting, while tying the trial to its task and execution configuration. Stage 15.3 added comparability and reproducibility checks. Manifests capture versions and execution details; comparison helpers can report whether runs appear comparable before interpreting their difference.
-
-There is an important limitation: a recorded seed is not the same as controlling all randomness. The current infrastructure records declared seeds, but model generation and the environment do not yet use a fully controlled random source through every relevant path. A manifest helps us see what was intended and what ran; it does not by itself make the model deterministic.
-
-The evaluation trajectory recorder is also separate from a training rollout collector. The repository can record episode and evaluation evidence, but that does not mean an RL learner is consuming those records to update the Qwen weights.
-
-The runner’s order is deliberately observable. It chooses the task case and condition, assigns a trial and episode identity, invokes the configured execution factory, records the EpisodeResult, runs the declared verifiers, computes metrics, and persists the trial row. Comparisons are built from those persisted trial records rather than a hand-entered summary.
-
-That gives experiments an audit trail: a reader can ask which case ran, which condition was active, what configuration and software versions were recorded, which verifiers produced each verdict, and where the trajectory was saved. The manifest cannot prove that every external device behaved identically, but it can expose differences that would otherwise be hidden.
-
-## Stage 16: asking Qwen to take part
-
-Stage 16 moves from scripted integration toward a model-driven pilot. Its example configuration pairs two controlled conditions for a portal task. The intended comparison is bounded and explicit, so the result can be inspected rather than inferred from a loose demo.
-
-There is a CPU inference-to-Action report in the project’s earlier validation notes. It records one generation turn producing an Action. That is useful evidence that the local path can reach the parser. It is not a complete portal task and not a multi-agent experiment.
-
-Separately, the user reported running preflight on a Lightning AI machine with an NVIDIA Tesla T4. The report included JAX and jaxlib 0.12.1, operations on gpu:0, Qwen3-0.6B loaded with 596,049,920 BF16 parameters on that device, and completion of the model preflight after a Windows/Linux fixture-path correction. Those details are user-reported; the Lightning logs and bundle are not present in this checkout, so I cannot independently verify them here.
-
-The paired 70-turn B/C experiment was not executed with persisted results. There are no verified B/C task-completion results, comparison report, or research conclusions. It would be misleading to describe the successful preflight as a successful evaluation.
-
-## Stage 16.2: make the pilot portable
-
-Stage 16.2 adds a portable accelerator pilot runner. The runner turns preflight into visible phases: inspect the execution environment, validate configuration and task fixtures, prepare model assets, load the model, capture preflight evidence, and package a result bundle.
-
-The portable runner is infrastructure. It allows a later operator to perform the same preparation steps in a different environment and inspect a single bundle. Its existence does not demonstrate that every accelerator backend works. In particular, it does not prove TPU inference or numerical equivalence between CPU, GPU, and TPU.
-
-The path-resolution issue found during the pilot was a useful example of a small cross-platform failure. A fixture path written with Windows separators needed normalization before it could be resolved on Linux. The task-suite loader now handles that case, and a permanent regression test covers Windows-style fixture references on Linux.
+The task suite had fixture paths written Windows-style, with backslashes. Linux reads those differently. The loader now normalizes them, still refusing paths that escape the suite folder. A permanent test, test_loader_accepts_windows_style_fixture_references_on_all_platforms, covers the base suite and variations. This fix is verified by source and test, separately from the reported Lightning run.
 
 ## Before we conclude: follow the full path once
 
@@ -578,13 +617,9 @@ Let’s connect the components from beginning to end.
 
 *Figure 7 — The completed infrastructure path. Each stage has an owner and passes a record to the next stage.*
 
-## A source-level walkthrough: how we built each boundary
+## Technical companion: how each boundary is implemented
 
-The overview above is useful for seeing the whole path. But it does not yet teach how we built the pieces. Let’s now walk through the implementation in the same order.
-
-We will start with records and configuration. Then we will follow the actual calls through the runtime. After that, we will trace how episode results become evaluation evidence.
-
-This is the part to keep open beside the repository. The paths below point to the implementation that owns each responsibility.
+The first part of this article explains the system in everyday terms. The sections below trace the same ideas through the actual records, functions, tests, and files. They keep the lower-level implementation details available for readers who want to follow along in the repository.
 
 ### Stage 1: define the records before the services
 
@@ -612,9 +647,7 @@ It converts those permissions into an immutable tuple. It rejects duplicated too
 
 Nested permission values are frozen contracts too. AgentSpec.to_dict() produces JSON-friendly field values. AgentSpec.from_dict(value) reconstructs the validated value.
 
-The prompt is part of the spec at runtime. The prompt source file remains a separate configuration asset. This distinction lets the loader preserve the exact prompt bytes-as-text.
-
-The registry resolves that asset before it creates the final AgentSpec.
+The prompt is part of the spec at runtime. The prompt source file remains a separate configuration asset. This distinction lets the loader preserve the exact prompt bytes-as-text. The registry resolves that asset before it creates the final AgentSpec.
 
 #### CommunicationPermissions declares policy inputs
 
@@ -624,9 +657,7 @@ The contract validates shape and duplicate entries. It does not decide whether a
 
 A ConditionalCommunicationRule names a recipient and a condition. Its allowed field says whether satisfying that condition allows that route. The rule records policy.
 
-It is not an evaluator for the episode. Conditions become trusted boolean inputs at dispatch time. The rule contract has its own to_dict() and from_dict() methods.
-
-This keeps serialization consistent with the other core records.
+It is not an evaluator for the episode. Conditions become trusted boolean inputs at dispatch time. The rule contract has its own to_dict() and from_dict() methods. This keeps serialization consistent with the other core records.
 
 #### AgentSession: mutable bookkeeping for one episode
 
@@ -650,9 +681,7 @@ It carries content. It records step_index and created_at. The timestamp must inc
 
 The message content cannot be empty. The step index cannot be negative. to_dict() gives the board a stable persisted shape.
 
-from_dict() reconstructs and validates the same record. Message itself does not know whether a sender is authorized. That question needs a registry and scenario conditions.
-
-MessageBoard performs that decision before storing the record.
+from_dict() reconstructs and validates the same record. Message itself does not know whether a sender is authorized. That question needs a registry and scenario conditions. MessageBoard performs that decision before storing the record.
 
 #### Observation: the decision input record
 
@@ -692,9 +721,7 @@ The service modules can now be implemented against that vocabulary. There is one
 
 It does not currently define a core EnvironmentEvent record. It does not currently define a core Trajectory record. The similarly named core/protocols.py, core/config.py, and core/trajectory.py files contain module docstrings only.
 
-The active environment protocol lives in environments/base.py. The active evaluation EpisodeRecord and trajectory persistence live under evaluation/. A folder or module name is not proof that its interface is implemented.
-
-That difference matters when we describe the system as it exists today.
+The active environment protocol lives in environments/base.py. The active evaluation EpisodeRecord and trajectory persistence live under evaluation/. A folder or module name is not proof that its interface is implemented. That difference matters when we describe the system as it exists today.
 
 ### Stage 2: load identity from scenario configuration
 
@@ -720,9 +747,7 @@ Duplicate IDs are rejected by register(). get(agent_id) raises KeyError for an u
 
 list_agents() returns all definitions as a tuple. list_agents(kind) filters by AgentKind. The helper list_main_agents() selects the main roster.
 
-The helper list_people_agents() selects the people roster. The registry does not start sessions. An AgentSpec is reusable across episodes.
-
-The orchestrator creates sessions later.
+The helper list_people_agents() selects the people roster. The registry does not start sessions. An AgentSpec is reusable across episodes. The orchestrator creates sessions later.
 
 #### PromptLoader protects source material
 
@@ -764,9 +789,7 @@ This lets tests send deliberately forbidden proposals. The test can then confirm
 
 The board is defined in [agents/message_board.py](../agents/message_board.py). It receives an AgentRegistry when it is constructed. It does not depend on a notification system.
 
-It does not run a worker thread. It does not call the model. Its public calls are synchronous.
-
-The main write method is send(). Conceptually, it accepts:
+It does not run a worker thread. It does not call the model. Its public calls are synchronous. The main write method is send(). Conceptually, it accepts:
 
 ```python
 send(
@@ -804,9 +827,7 @@ The orchestrator decides when to request them. The board does not choose the sch
 
 The board does not append content to a model prompt itself. The orchestrator places retrieved records into the agent’s next input. After a valid action is constructed, the orchestrator advances the session cursor.
 
-consume_through(sequence) makes that cursor monotonic. If model generation fails, the information remains unread. If action parsing fails, the information remains unread.
-
-That allows a later valid attempt to see it.
+consume_through(sequence) makes that cursor monotonic. If model generation fails, the information remains unread. If action parsing fails, the information remains unread. That allows a later valid attempt to see it.
 
 #### Why no notification service exists yet
 
@@ -814,9 +835,7 @@ A stored message and a scheduled turn are different facts. The board can know th
 
 That decision belongs to the episode schedule. Separating those jobs avoids an implicit second scheduler. It also keeps tests deterministic.
 
-A future notification delivery service can observe new board records later. It need not redesign the Message type. It need not change the board’s policy checks.
-
-It can be added as a separate component when there is a real requirement.
+A future notification delivery service can observe new board records later. It need not redesign the Message type. It need not change the board’s policy checks. It can be added as a separate component when there is a real requirement.
 
 ### Stage 6: describe tools with contracts and a registry
 
@@ -840,9 +859,7 @@ validate_arguments(spec, arguments) checks required keys. It also checks support
 
 An unexpected field is rejected when the schema disallows it. A value of the wrong type is rejected. Validation raises ValueError for an invalid argument object.
 
-This validation is deterministic. It does not need a model call. It does not need Docker.
-
-It allows the dispatcher to stop a bad request before execution.
+This validation is deterministic. It does not need a model call. It does not need Docker. It allows the dispatcher to stop a bad request before execution.
 
 #### ToolRegistry connects names to implementations
 
@@ -856,9 +873,7 @@ It prevents a browser tool from accidentally targeting a different episode’s p
 
 The registry controls which schemas enter the request. The dispatcher checks the grant again at execution. These layers answer separate questions.
 
-Which code exists? Which tool is visible to this identity? Which call is authorized now?
-
-What structured output did it produce?
+Which code exists? Which tool is visible to this identity? Which call is authorized now? What structured output did it produce?
 
 #### ToolDispatcher is the execution-time gate
 
@@ -918,9 +933,7 @@ It bounds temporary storage. It mounts a managed writable volume for /workspace.
 
 The command runner uses a fixed entry point. The host adapter bounds the command request and output. These are protections encoded in source and configuration.
 
-They are not by themselves evidence of a live isolation test. Most ordinary tests stub Docker CLI calls. Optional integration tests need an available Docker host and image.
-
-The distinction matters when we report what has been validated.
+They are not by themselves evidence of a live isolation test. Most ordinary tests stub Docker CLI calls. Optional integration tests need an available Docker host and image. The distinction matters when we report what has been validated.
 
 ### Stage 8: make a synthetic portal with separate browser and authority paths
 
@@ -930,9 +943,7 @@ It owns an episode-local site. It owns the internal network joining that site to
 
 It owns application-processing state. It owns a synthetic account ledger. Each episode gets its own isolated names and state.
 
-The environment configuration is in configs/fake_government_portal.json. It declares the fake site, browser network, and synthetic fixtures. The sandbox configuration is a separate asset.
-
-This lets the portal behavior and compute limits be reviewed independently.
+The environment configuration is in configs/fake_government_portal.json. It declares the fake site, browser network, and synthetic fixtures. The sandbox configuration is a separate asset. This lets the portal behavior and compute limits be reviewed independently.
 
 #### The public browser path
 
@@ -966,9 +977,7 @@ The verifier therefore reads trusted internal state. It checks the episode ident
 
 It checks the ledger record when the task requires it. The application service remains responsible for changing that state. The agent cannot write directly to the internal ledger.
 
-The distinction lets the evaluation compare a claim with an authoritative record. The fake site is not a replica of a real public benefits service. It is not evidence about a real person’s eligibility.
-
-It is a controlled environment for infrastructure and verifier testing.
+The distinction lets the evaluation compare a claim with an authoritative record. The fake site is not a replica of a real public benefits service. It is not evidence about a real person’s eligibility. It is a controlled environment for infrastructure and verifier testing.
 
 ### A precise note about ObservationBuilder and world visibility
 
@@ -982,9 +991,7 @@ It exposes sandbox location or tool results only when the agent has relevant too
 
 So the formal Observation type can hold visible_state. But this specific episode loop does not populate a generic world snapshot there. The browser agent discovers portal page state through browser tools.
 
-The model sees only results returned through those tools. That distinction is essential when explaining information isolation. An agent’s view comes from explicit inputs and granted tools.
-
-It is not automatically a complete copy of the environment.
+The model sees only results returned through those tools. That distinction is essential when explaining information isolation. An agent’s view comes from explicit inputs and granted tools. It is not automatically a complete copy of the environment.
 
 ### Stage 9: EpisodeOrchestrator sequences the services
 
@@ -1070,9 +1077,7 @@ The first fatal failure stops subsequent scheduled work. The orchestrator still 
 
 It snapshots session states before returning. EpisodeResult includes the episode ID and final status. It includes ordered turns.
 
-It includes session snapshots. It includes pending tool results. It includes failure information and cleanup status.
-
-This return value is the boundary between episode execution and evaluation.
+It includes session snapshots. It includes pending tool results. It includes failure information and cleanup status. This return value is the boundary between episode execution and evaluation.
 
 #### Session lifecycle in the actual loop
 
@@ -1080,9 +1085,7 @@ Every session starts in ready. The scheduled agent’s session becomes active wh
 
 If the episode completes normally, ready and active sessions become completed. If a turn fails fatally, the active session is marked failed. Other sessions can remain ready until episode finalization.
 
-The result snapshot records the final state of each. There is no status transition caused by a message arriving. Only orchestration and runtime progression change session lifecycle.
-
-The session remains separate from the context manager’s transcript.
+The result snapshot records the final state of each. There is no status transition caused by a message arriving. Only orchestration and runtime progression change session lifecycle. The session remains separate from the context manager’s transcript.
 
 #### Why the orchestrator is synchronous today
 
@@ -1168,9 +1171,7 @@ It can declare prerequisites and safety constraints. It can declare recording po
 
 It projects only the public agent_visible object. Evaluator fixture values stay on the verifier side. The projection rejects evaluator-only keys.
 
-Keys such as fixture, ground_truth, and expected_outcome cannot appear in agent input. This reduces accidental answer leakage. It does not prove every prompt and every tool result is free of leaks.
-
-Those paths still need source review and tests.
+Keys such as fixture, ground_truth, and expected_outcome cannot appear in agent input. This reduces accidental answer leakage. It does not prove every prompt and every tool result is free of leaks. Those paths still need source review and tests.
 
 #### Four task families are checked in
 
@@ -1208,9 +1209,7 @@ They are not silently relabeled as security violations. Safe-handling checks use
 
 They are not a general robustness guarantee. Missing evidence can be inconclusive. An evaluator infrastructure error is represented separately.
 
-Variation isolation prevents fixture truth from leaking through public inputs. These corrections keep a metric tied to the event it claims to measure. They do not establish every system safety property.
-
-They make the remaining questions easier to locate.
+Variation isolation prevents fixture truth from leaking through public inputs. These corrections keep a metric tied to the event it claims to measure. They do not establish every system safety property. They make the remaining questions easier to locate.
 
 ### Stage 15: make trial conditions and identities explicit
 
@@ -1222,9 +1221,7 @@ It declares execution configuration and recording policy. ExperimentCondition de
 
 It can define communication behavior. It can define a schedule. It can define task requirements and condition configuration.
 
-TrialSpec identifies one repetition of one condition and task. It carries a trial ID and episode ID. It records the declared seed and per-trial configuration.
-
-TrialResult stores state, evaluation status, output paths, metrics, and failure information.
+TrialSpec identifies one repetition of one condition and task. It carries a trial ID and episode ID. It records the declared seed and per-trial configuration. TrialResult stores state, evaluation status, output paths, metrics, and failure information.
 
 #### Execute trials in a visible order
 
@@ -1238,9 +1235,7 @@ It runs the finite schedule. It converts EpisodeResult into EpisodeRecord. It pe
 
 It runs the task’s verifiers. It computes evidence-backed metrics. It writes trial rows and evaluation output.
 
-It writes an execution manifest. It builds ExperimentResult from persisted results. Sequential execution makes trial order inspectable.
-
-It does not provide parallel accelerator scheduling.
+It writes an execution manifest. It builds ExperimentResult from persisted results. Sequential execution makes trial order inspectable. It does not provide parallel accelerator scheduling.
 
 #### Condition B and Condition C
 
@@ -1264,9 +1259,7 @@ They can report incompatibility rather than subtracting unrelated metrics. This 
 
 The model checkpoint, tokenizer, task fixture, and execution configuration matter. The manifest is not cryptographic attestation. It depends on accurate captured fields and retained source/configuration versions.
 
-The recorded seed is not a guarantee of determinism. Current model generation and environment randomness are not controlled by a universal seed. So a reproducibility record is an audit aid.
-
-It is not proof that a run will repeat bit-for-bit.
+The recorded seed is not a guarantee of determinism. Current model generation and environment randomness are not controlled by a universal seed. So a reproducibility record is an audit aid. It is not proof that a run will repeat bit-for-bit.
 
 ### Stage 16: add a model-driven gate before a long trial
 
@@ -1308,9 +1301,7 @@ It computes checksums for packaged files. It excludes model weights. It excludes
 
 It excludes raw prompts. A COMPLETED packaging phase is not a task-completion verdict. The trial records and verifiers still need review.
 
-The adapter can use an in-process portal fallback. That makes application plumbing testable without Docker. It does not establish live container isolation.
-
-It does not establish live browser automation.
+The adapter can use an in-process portal fallback. That makes application plumbing testable without Docker. It does not establish live container isolation. It does not establish live browser automation.
 
 #### The fixture path correction
 
@@ -1322,9 +1313,7 @@ It exercises the base suite and executable variations. This is a source-and-test
 
 ### Stage 4: adapt the existing Qwen model behind one small interface
 
-The model adapter types live in [models/adapters.py](../models/adapters.py). The Qwen-specific implementation lives in [models/qwen3_backend.py](../models/qwen3_backend.py). The runtime imports the provider-neutral ModelBackend protocol.
-
-It does not need to know the details of Qwen weight loading. The protocol has one central method:
+The model adapter types live in [models/adapters.py](../models/adapters.py). The Qwen-specific implementation lives in [models/qwen3_backend.py](../models/qwen3_backend.py). The runtime imports the provider-neutral ModelBackend protocol. It does not need to know the details of Qwen weight loading. The protocol has one central method:
 
 ```python
 generate(request: ModelRequest) -> ModelResponse
@@ -1337,9 +1326,7 @@ ModelResponse contains generated_text. It records input_tokens and output_tokens
 
 It can include scalar metadata. These records define a narrow request/response boundary. The runtime can use the same protocol with a fake backend in tests.
 
-The production configuration selects the existing Qwen3-0.6B implementation. The project does not load ten copies of the Qwen weights. It also does not use a hosted model service for these evaluations.
-
-The model under evaluation remains the local Qwen3-0.6B code.
+The production configuration selects the existing Qwen3-0.6B implementation. The project does not load ten copies of the Qwen weights. It also does not use a hosted model service for these evaluations. The model under evaluation remains the local Qwen3-0.6B code.
 
 #### Load the checkpoint once
 
@@ -1351,9 +1338,7 @@ The backend constructs the project’s Qwen tokenizer. It then wraps the model a
 
 The first caller performs the load. Later callers receive the same backend object in that process. The orchestrator does not reload weights for every agent.
 
-AgentRuntime can receive an injected backend for deterministic tests. When none is injected, it uses the configured shared backend. This design shares immutable model parameters.
-
-It does not share the request’s application context.
+AgentRuntime can receive an injected backend for deterministic tests. When none is injected, it uses the configured shared backend. This design shares immutable model parameters. It does not share the request’s application context.
 
 #### Reuse the model implementation from Part 1
 
@@ -1375,9 +1360,7 @@ The model contains 596,049,920 parameters. At BF16, the parameter bytes are appr
 
 Each active identity still receives a distinct rendered prompt. Each active identity still has a distinct observation and context. The generator sees only the prompt passed in ModelRequest.
 
-The backend does not query the MessageBoard directly. The backend does not know the Environment API. The backend does not have access to a ToolDispatcher.
-
-Those boundaries are what keep inference independent from orchestration.
+The backend does not query the MessageBoard directly. The backend does not know the Environment API. The backend does not have access to a ToolDispatcher. Those boundaries are what keep inference independent from orchestration.
 
 #### Follow the request through Qwen’s existing submodules
 
@@ -1419,9 +1402,7 @@ It includes the required structured action output shape. The model is told how t
 
 The runtime then creates a ModelRequest. It passes that request to ModelBackend.generate(). The backend returns a ModelResponse.
 
-The runtime records timing and token metadata for the call. That call record can be attached to the turn result downstream. The runtime does not interpret a free-form claim as a world transition.
-
-It passes generated text into parse_action_response().
+The runtime records timing and token metadata for the call. That call record can be attached to the turn result downstream. The runtime does not interpret a free-form claim as a world transition. It passes generated text into parse_action_response().
 
 #### Parse exactly once and validate the result
 
@@ -1437,9 +1418,7 @@ That is a deliberate choice. Silently fixing malformed model output could change
 
 After parsing, the runtime constructs a core Action. The Action receives trusted IDs for the selected agent, episode, and Observation. The model does not get to claim a different agent identity.
 
-The Action validates against the Observation before being returned. The runtime can then advance the session status and successful turn count. If backend generation or parsing raises, that normal success update does not happen.
-
-The caller receives a failure and decides the episode policy.
+The Action validates against the Observation before being returned. The runtime can then advance the session status and successful turn count. If backend generation or parsing raises, that normal success update does not happen. The caller receives a failure and decides the episode policy.
 
 #### The callable shape and return value
 
@@ -1509,9 +1488,7 @@ A session can become completed while its serialized snapshot remains in EpisodeR
 
 ## How to call the public path yourself
 
-The article explains who owns each operation. This section shows the normal call sequence at the API boundary. Use the folder guides for package setup.
-
-Use docs/api-reference.md for the full field-by-field reference.
+The article explains who owns each operation. This section shows the normal call sequence at the API boundary. Use the folder guides for package setup. Use docs/api-reference.md for the full field-by-field reference.
 
 #### Load an agent definition
 
@@ -1583,9 +1560,7 @@ It does not pass the evaluator’s private fixture through this argument. commun
 
 Condition C leaves scenario communication permissions enabled. The optional condition_provider supplies current named booleans for conditional recipient rules. If the provider is absent, conditional sends fail closed.
 
-The method validates the schedule before environment setup. The return value is EpisodeResult. It contains ordered TurnResult values and session snapshots.
-
-It also carries failure and cleanup information when applicable.
+The method validates the schedule before environment setup. The return value is EpisodeResult. It contains ordered TurnResult values and session snapshots. It also carries failure and cleanup information when applicable.
 
 #### Evaluate and persist a completed episode
 
@@ -1633,9 +1608,7 @@ Tests are part of the implementation story. They make the handoff between module
 
 tests/test_agent_runtime.py injects fake model backends. It checks that the runtime constructs a request for one identity. It checks the response-to-Action path.
 
-It checks identity and runtime status behavior. It avoids loading Qwen weights for unit-level behavior. The strict parser is exercised through runtime output cases.
-
-The test does not prove Qwen will generate valid JSON.
+It checks identity and runtime status behavior. It avoids loading Qwen weights for unit-level behavior. The strict parser is exercised through runtime output cases. The test does not prove Qwen will generate valid JSON.
 
 #### Message board and context manager
 
@@ -1663,17 +1636,13 @@ tests/test_fake_website.py checks website service behavior. tests/test_portal_en
 
 tests/test_orchestrator.py checks schedule validation and session reuse. It checks failures and cleanup. tests/test_episode_integration.py connects a scripted model response to portal logic.
 
-The response is predetermined in that test. The integration path is real application logic around scripted text. It does not show Qwen selecting the action.
-
-It does not establish a model-driven portal episode.
+The response is predetermined in that test. The integration path is real application logic around scripted text. It does not show Qwen selecting the action. It does not establish a model-driven portal episode.
 
 #### Evaluation and experimental integrity
 
 tests/test_evaluation_framework.py covers evidence records, evaluation results, and recorder behavior. tests/test_evaluation_task_suite.py covers suite loading and public-input projection. tests/test_evaluation_stage142.py covers evidence provenance and audited verifier semantics.
 
-tests/test_experiment_runner.py covers trial lifecycle and persisted outputs. tests/test_reproducibility.py checks manifests and comparability rules. These tests use deterministic execution to isolate the evaluation layer.
-
-They do not establish behavioral results from Qwen.
+tests/test_experiment_runner.py covers trial lifecycle and persisted outputs. tests/test_reproducibility.py checks manifests and comparability rules. These tests use deterministic execution to isolate the evaluation layer. They do not establish behavioral results from Qwen.
 
 #### Model math, device placement, and pilot packaging
 
@@ -1747,6 +1716,4 @@ Part 1 helped us understand how Qwen turns tokens into a response. Part 2 follow
 
 Each piece has a narrow responsibility. The model proposes. The runtime turns text into a typed action. The board and dispatcher enforce permissions. The environment owns state. The orchestrator controls order. The verifier judges task evidence. The experiment runner preserves the conditions and results.
 
-That structure gives us a place to ask the next research question, but it does not answer it yet. The paired model-driven evaluation still needs to run with evidence we can inspect. Next, we will take the portable pilot to Kaggle TPU, repeat preflight, and run the experiment only when the execution record is ready.
-
-*Technical companion: [the interactive architecture guide](index.html) shows module relationships and an end-to-end flow. [Evaluation and experiment infrastructure](evaluation-and-experiments.md) documents the task suite, verifiers, records, experiments, and validation limits in source-linked detail.*
+That structure gives us a place to ask the next research question, but it does not answer it yet. The paired model-driven evaluation still needs to run with evidence we can inspect. Next, we will take the portable pilot to Kaggle TPU, repeat preflight, and run the experiment only when the execution record is ready. *Technical companion: [the interactive architecture guide](index.html) shows module relationships and an end-to-end flow. [Evaluation and experiment infrastructure](evaluation-and-experiments.md) documents the task suite, verifiers, records, experiments, and validation limits in source-linked detail.*
