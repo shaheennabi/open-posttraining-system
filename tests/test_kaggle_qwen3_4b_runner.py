@@ -51,6 +51,49 @@ def _jax_modules(count=8, device_error=None):
     return jax, jnp, devices
 
 
+def _write_complete_checkpoint(root):
+    checkpoint = root / "models/qwen3-4b"
+    checkpoint.mkdir(parents=True, exist_ok=True)
+    config = root / "configs/model/qwen3_4b.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps({"model_name": "Qwen3-4B-Instruct-2507",
+        "checkpoint_revision": runner.MODEL_REVISION, "checkpoint_path": "models/qwen3-4b",
+        "tokenizer_path": "models/qwen3-4b/tokenizer.json",
+        "tokenizer_config_path": "models/qwen3-4b/tokenizer_config.json",
+        "architecture_config_path": "models/qwen3-4b/config.json",
+        "checkpoint_index_path": "models/qwen3-4b/model.safetensors.index.json"}), encoding="utf-8")
+    (checkpoint / "config.json").write_text(json.dumps({"model_type": "qwen3", "num_hidden_layers": 36,
+        "hidden_size": 2560, "num_attention_heads": 32, "num_key_value_heads": 8,
+        "intermediate_size": 9728, "vocab_size": 151936, "tie_word_embeddings": True}), encoding="utf-8")
+    (checkpoint / "tokenizer.json").write_text("{}", encoding="utf-8")
+    (checkpoint / "tokenizer_config.json").write_text("{}", encoding="utf-8")
+    tensor_name, shard_name = "model.embed_tokens.weight", "model-00001.safetensors"
+    (checkpoint / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {tensor_name: shard_name}}), encoding="utf-8")
+    header = json.dumps({tensor_name: {"dtype": "BF16", "shape": [1], "data_offsets": [0, 2]}}).encode()
+    (checkpoint / shard_name).write_bytes(len(header).to_bytes(8, "little") + header + b"\0\0")
+    return config, checkpoint, tensor_name, shard_name
+
+
+def _patch_tpu_modules(count=4):
+    jax, jnp, devices = _jax_modules(count)
+    sharding = ModuleType("jax.sharding")
+    sharding.NamedSharding = object
+    sharding.PartitionSpec = lambda *args: args
+    mesh_mod = ModuleType("distributed.tpu_mesh")
+    mesh_mod.create_inference_mesh = mock.Mock(side_effect=AssertionError("mesh should not be reached"))
+    mesh_mod.select_replica_mesh = mock.Mock()
+    model_mod = ModuleType("models.qwen3_4b")
+    class Config:
+        num_hidden_layers, hidden_size, num_attention_heads = 36, 2560, 32
+        num_key_value_heads, head_dim, intermediate_size, vocab_size = 8, 128, 9728, 151936
+        tie_word_embeddings = True
+    model_mod.inspect_checkpoint = lambda _config, index, revision=None: (
+        Config(), json.loads(Path(index).read_text(encoding="utf-8"))["weight_map"])
+    return {"jax": jax, "jax.numpy": jnp, "jax.sharding": sharding,
+            "distributed.tpu_mesh": mesh_mod, "models.qwen3_4b": model_mod}, devices
+
+
 def _smoke_test_modules(tmp_path, *, interrupt_initialization=False, interrupt_generation=False):
     events = []
     jax = ModuleType("jax")
@@ -139,6 +182,36 @@ def test_preflight_fails_when_tpu_is_unavailable_or_insufficient(tmp_path, count
             runner.validate_tpu(tmp_path, minimum_disk_bytes=0)
 
 
+def test_disk_preflight_accepts_complete_checkpoint_without_download_reserve(tmp_path):
+    config_path, checkpoint, _, _ = _write_complete_checkpoint(tmp_path)
+    modules, _ = _patch_tpu_modules(count=4)
+    usage_path = tmp_path / "usage-path"
+    with mock.patch.dict(sys.modules, modules), \
+            mock.patch.object(runner.shutil, "disk_usage", return_value=SimpleNamespace(total=10**12, free=1)) as usage:
+        with pytest.raises(RuntimeError, match="eight addressable TPU"):
+            runner.validate_tpu(tmp_path / "report", root=tmp_path, config_path=config_path)
+    usage.assert_called_once_with(checkpoint)
+    report = json.loads((tmp_path / "report/preflight/runtime_report.json").read_text(encoding="utf-8"))
+    assert report["disk"]["checkpoint_state"] == "complete"
+    assert report["disk"]["required_free_bytes"] == 0
+    assert report["disk"]["checked_path"] == str(checkpoint)
+
+
+def test_disk_preflight_requires_download_space_for_incomplete_checkpoint(tmp_path):
+    config_path, checkpoint, _tensor_name, shard_name = _write_complete_checkpoint(tmp_path)
+    (checkpoint / shard_name).unlink()
+    modules, _ = _patch_tpu_modules(count=4)
+    with mock.patch.dict(sys.modules, modules), \
+            mock.patch.object(runner.shutil, "disk_usage", return_value=SimpleNamespace(total=10**12, free=1)) as usage:
+        with pytest.raises(RuntimeError, match="insufficient disk"):
+            runner.validate_tpu(tmp_path / "report", root=tmp_path, config_path=config_path)
+    usage.assert_called_once_with(checkpoint)
+    report = json.loads((tmp_path / "report/preflight/runtime_report.json").read_text(encoding="utf-8"))
+    assert report["disk"]["checkpoint_state"] == "missing_or_incomplete"
+    assert report["disk"]["required_free_bytes"] == runner.MIN_DISK_BYTES
+    assert "shard is missing" in report["disk"]["checkpoint_reason"]
+
+
 def test_preflight_fails_when_mesh_construction_fails(tmp_path):
     jax, jnp, _ = _jax_modules()
     sharding = ModuleType("jax.sharding")
@@ -186,8 +259,11 @@ def test_checkpoint_validation_rejects_missing_index_and_shard(tmp_path):
     with pytest.raises(FileNotFoundError, match="architecture, index"):
         runner.download_checkpoint(root, config.relative_to(root), tmp_path / "out", skip_download=True)
     checkpoint = root / "models/qwen3-4b"
-    for name in ("tokenizer.json", "tokenizer_config.json", "config.json"):
+    for name in ("tokenizer.json", "tokenizer_config.json"):
         (checkpoint / name).write_text("{}", encoding="utf-8")
+    (checkpoint / "config.json").write_text(json.dumps({"model_type": "qwen3", "num_hidden_layers": 36,
+        "hidden_size": 2560, "num_attention_heads": 32, "num_key_value_heads": 8,
+        "intermediate_size": 9728, "vocab_size": 151936, "tie_word_embeddings": True}), encoding="utf-8")
     (checkpoint / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {"x": "missing.safetensors"}}), encoding="utf-8")
     with pytest.raises(FileNotFoundError, match="shard"):
         runner.download_checkpoint(root, config.relative_to(root), tmp_path / "out", skip_download=True)
@@ -271,21 +347,9 @@ def test_skip_download_requires_all_assets_before_loader(tmp_path):
         runner.download_checkpoint(tmp_path, config.relative_to(tmp_path), tmp_path / "out", skip_download=True)
 
 
-def test_skip_download_inspects_existing_checkpoint_before_accepting(tmp_path):
-    config_path = tmp_path / "configs/q.json"
-    config_path.parent.mkdir()
-    ckpt = tmp_path / "models/q"
-    ckpt.mkdir(parents=True)
-    config_data = {"model_name": "Qwen3-4B-Instruct-2507", "checkpoint_revision": runner.MODEL_REVISION,
-                   "checkpoint_path": "models/q", "tokenizer_path": "models/q/tokenizer.json",
-                   "tokenizer_config_path": "models/q/tokenizer_config.json",
-                   "architecture_config_path": "models/q/config.json", "checkpoint_index_path": "models/q/index.json"}
-    config_path.write_text(json.dumps(config_data), encoding="utf-8")
-    for name in ("tokenizer.json", "tokenizer_config.json", "config.json"):
-        (ckpt / name).write_text("{}", encoding="utf-8")
-    (ckpt / "shard.safetensors").write_bytes(b"not empty")
-    mapping = {"model.embed_tokens.weight": "shard.safetensors"}
-    (ckpt / "index.json").write_text(json.dumps({"weight_map": mapping}), encoding="utf-8")
+def test_complete_checkpoint_is_validated_without_redownloading(tmp_path):
+    config_path, _checkpoint, tensor_name, shard_name = _write_complete_checkpoint(tmp_path)
+    mapping = {tensor_name: shard_name}
 
     class Slice:
         def get_dtype(self):
@@ -306,11 +370,16 @@ def test_skip_download_inspects_existing_checkpoint_before_accepting(tmp_path):
     model_module.inspect_checkpoint = mock.Mock(return_value=(FakeConfig(), mapping))
     st_module = ModuleType("safetensors")
     st_module.safe_open = lambda *_args, **_kwargs: SafeFile()
-    with mock.patch.dict(sys.modules, {"models.qwen3_4b": model_module, "safetensors": st_module}):
-        report = runner.download_checkpoint(tmp_path, config_path.relative_to(tmp_path), tmp_path / "out", skip_download=True)
+    hub = ModuleType("huggingface_hub")
+    hub.HfApi = mock.Mock(side_effect=AssertionError("complete checkpoint must not query Hugging Face"))
+    hub.snapshot_download = mock.Mock(side_effect=AssertionError("complete checkpoint must not be downloaded again"))
+    with mock.patch.dict(sys.modules, {"models.qwen3_4b": model_module, "safetensors": st_module,
+                                       "huggingface_hub": hub}):
+        report = runner.download_checkpoint(tmp_path, config_path.relative_to(tmp_path), tmp_path / "out")
     assert report["revision"] == runner.MODEL_REVISION
     assert report["dtype_counts"] == {"BF16": 1}
     assert model_module.inspect_checkpoint.called
+    hub.snapshot_download.assert_not_called()
     assert (tmp_path / "out/checkpoint/checkpoint_inspection.json").is_file()
 
 

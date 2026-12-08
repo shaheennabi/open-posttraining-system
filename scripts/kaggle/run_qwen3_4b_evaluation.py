@@ -130,17 +130,31 @@ def _available_ram():
             return None
 
 
-def validate_tpu(report_dir, minimum_disk_bytes=MIN_DISK_BYTES):
+def validate_tpu(report_dir, minimum_disk_bytes=MIN_DISK_BYTES, *, root=None, config_path=None):
     import jax
     import jax.numpy as jnp
     from jax.sharding import NamedSharding, PartitionSpec as P
     from distributed.tpu_mesh import create_inference_mesh, select_replica_mesh
-    usage = shutil.disk_usage(report_dir)
+    checkpoint_status = None
+    disk_path = report_dir
+    required_disk_bytes = minimum_disk_bytes
+    if root is not None and config_path is not None:
+        checkpoint_status = checkpoint_assets_status(root, config_path)
+        if checkpoint_status["checkpoint_directory"] is not None:
+            disk_path = checkpoint_status["checkpoint_directory"]
+            while not disk_path.exists() and disk_path != disk_path.parent:
+                disk_path = disk_path.parent
+        if checkpoint_status["complete"]:
+            required_disk_bytes = 0
+    usage = shutil.disk_usage(disk_path)
     devices = jax.devices("tpu")
     local = jax.local_devices(backend="tpu")
     report = {"python": sys.version, "os": platform.platform(), "ram_available_bytes": _available_ram(),
-              "disk": {"total_bytes": usage.total, "free_bytes": usage.free,
-                       "required_free_bytes": minimum_disk_bytes},
+              "disk": {"checked_path": str(disk_path), "total_bytes": usage.total, "free_bytes": usage.free,
+                       "required_free_bytes": required_disk_bytes,
+                       "checkpoint_state": ("complete" if checkpoint_status and checkpoint_status["complete"]
+                                            else "missing_or_incomplete" if checkpoint_status else "not_inspected"),
+                       "checkpoint_reason": checkpoint_status["reason"] if checkpoint_status else None},
               "kaggle": {k: os.environ.get(k) for k in ("KAGGLE_KERNEL_RUN_TYPE", "KAGGLE_URL_BASE")},
               "packages": package_versions(), "process_count": jax.process_count(),
               "process_index": jax.process_index(), "device_count": len(devices),
@@ -148,8 +162,9 @@ def validate_tpu(report_dir, minimum_disk_bytes=MIN_DISK_BYTES):
               "devices": [{"id": d.id, "platform": d.platform, "device_kind": d.device_kind,
                            "process_index": d.process_index, "coords": str(getattr(d, "coords", None))} for d in devices]}
     _write(report_dir / "preflight/runtime_report.json", report)
-    if usage.free < minimum_disk_bytes:
-        raise RuntimeError(f"insufficient disk: {usage.free} free bytes; need at least {minimum_disk_bytes}")
+    if usage.free < required_disk_bytes:
+        raise RuntimeError(f"insufficient disk: {usage.free} free bytes; need at least {required_disk_bytes} "
+                           "before downloading the incomplete checkpoint")
     if len(devices) < 8 or len(local) < 8:
         raise RuntimeError(f"need eight addressable TPU devices; observed {len(devices)} total and {len(local)} local")
     mesh, topology = create_inference_mesh(platform="tpu", require_local_process=True)
@@ -178,16 +193,92 @@ def _config_paths(root, config_path):
     return raw, paths
 
 
+def checkpoint_assets_status(root, config_path):
+    """Check the local checkpoint's required assets and Safetensors headers cheaply."""
+    checkpoint_dir = None
+    try:
+        raw, paths = _config_paths(root, config_path)
+        checkpoint_dir = paths["checkpoint_path"]
+        if raw.get("model_name") != "Qwen3-4B-Instruct-2507" or raw.get("checkpoint_revision") != MODEL_REVISION:
+            raise ValueError("model configuration does not match the pinned Qwen3-4B checkpoint")
+        required = {"architecture_config": paths["architecture_config_path"],
+                    "checkpoint_index": paths["checkpoint_index_path"],
+                    "tokenizer": paths["tokenizer_path"],
+                    "tokenizer_config": paths["tokenizer_config_path"]}
+        missing = [label for label, path in required.items() if not path.is_file() or path.stat().st_size <= 0]
+        if missing:
+            raise FileNotFoundError(f"required checkpoint assets are missing or empty: {missing}")
+        architecture = json.loads(paths["architecture_config_path"].read_text(encoding="utf-8"))
+        tokenizer_config = json.loads(paths["tokenizer_config_path"].read_text(encoding="utf-8"))
+        json.loads(paths["tokenizer_path"].read_text(encoding="utf-8"))
+        if not isinstance(architecture, dict) or not isinstance(tokenizer_config, dict):
+            raise ValueError("architecture or tokenizer config is not a JSON object")
+        index = json.loads(paths["checkpoint_index_path"].read_text(encoding="utf-8"))
+        weight_map = index.get("weight_map") if isinstance(index, dict) else None
+        if not isinstance(weight_map, dict) or not weight_map:
+            raise ValueError("checkpoint index has no valid weight_map")
+        shard_names = sorted(set(weight_map.values()))
+        if not shard_names or any(not isinstance(name, str) or not name for name in shard_names):
+            raise ValueError("checkpoint index contains invalid shard names")
+        expected_by_shard = {name: {tensor for tensor, shard in weight_map.items() if shard == name}
+                              for name in shard_names}
+        dtype_counts = {}
+        for shard_name in shard_names:
+            shard_path = (checkpoint_dir / shard_name).resolve()
+            try:
+                shard_path.relative_to(checkpoint_dir)
+            except ValueError as exc:
+                raise ValueError(f"checkpoint index shard path escapes checkpoint directory: {shard_name}") from exc
+            if not shard_path.is_file() or shard_path.stat().st_size <= 8:
+                raise FileNotFoundError(f"checkpoint shard is missing or empty: {shard_name}")
+            with shard_path.open("rb") as shard_file:
+                header_length = int.from_bytes(shard_file.read(8), "little")
+                if header_length <= 0 or header_length > shard_path.stat().st_size - 8:
+                    raise ValueError(f"invalid Safetensors header length in {shard_name}")
+                header = json.loads(shard_file.read(header_length).decode("utf-8"))
+            header_names = set(header) - {"__metadata__"} if isinstance(header, dict) else set()
+            if header_names != expected_by_shard[shard_name]:
+                raise ValueError(f"Safetensors header does not match index for {shard_name}")
+            for tensor_name in header_names:
+                descriptor = header[tensor_name]
+                if not isinstance(descriptor, dict) or not isinstance(descriptor.get("dtype"), str):
+                    raise ValueError(f"invalid Safetensors tensor descriptor for {tensor_name}")
+                dtype = descriptor["dtype"]
+                dtype_counts[dtype] = dtype_counts.get(dtype, 0) + 1
+        from models.qwen3_4b import inspect_checkpoint
+        model_config, inspected_map = inspect_checkpoint(paths["architecture_config_path"],
+            paths["checkpoint_index_path"], revision=MODEL_REVISION)
+        actual = (model_config.num_hidden_layers, model_config.hidden_size, model_config.num_attention_heads,
+                  model_config.num_key_value_heads, model_config.head_dim, model_config.intermediate_size,
+                  model_config.vocab_size)
+        if actual != (36, 2560, 32, 8, 128, 9728, 151936):
+            raise ValueError(f"checkpoint architecture does not match the pinned layout: {actual}")
+        if not model_config.tie_word_embeddings or "lm_head.weight" in inspected_map:
+            raise ValueError("checkpoint does not match the configured tied-embedding layout")
+        if inspected_map != weight_map:
+            raise ValueError("Safetensors index differs from inspected tensor mapping")
+        if dtype_counts != {"BF16": len(inspected_map)}:
+            raise ValueError(f"checkpoint tensor dtypes are not all BF16: {dtype_counts}")
+        return {"complete": True, "reason": "required config/tokenizer assets and indexed shard headers are present",
+                "checkpoint_directory": checkpoint_dir, "shard_count": len(shard_names)}
+    except Exception as exc:
+        return {"complete": False, "reason": f"{type(exc).__name__}: {exc}",
+                "checkpoint_directory": checkpoint_dir}
+
+
 def download_checkpoint(root, config_path, output_dir, skip_download=False):
     raw, paths = _config_paths(root, config_path)
     if raw.get("model_name") != "Qwen3-4B-Instruct-2507" or raw.get("checkpoint_revision") != MODEL_REVISION:
         raise ValueError("model config must target Qwen3-4B-Instruct-2507 at the pinned revision")
     checkpoint_dir = paths["checkpoint_path"]
+    assets = checkpoint_assets_status(root, config_path)
     if skip_download:
         required = [paths[k] for k in ("architecture_config_path", "checkpoint_index_path", "tokenizer_path", "tokenizer_config_path")]
-        if any(not p.is_file() for p in required):
+        if any(not path.is_file() for path in required):
             raise FileNotFoundError("--skip-download requires architecture, index, tokenizer and tokenizer config files")
-    else:
+        if not assets["complete"]:
+            raise FileNotFoundError(f"--skip-download requires a complete checkpoint: {assets['reason']}")
+    elif not assets["complete"]:
         from huggingface_hub import HfApi, snapshot_download
         info = HfApi().model_info(MODEL_NAME, revision=MODEL_REVISION)
         if info.sha != MODEL_REVISION:
@@ -429,7 +520,7 @@ def run(args):
         _write(out / "environment/package_versions.json", dependencies)
         log.info("[2/7] Kaggle TPU preflight")
         phase = "TPU preflight"
-        preflight = validate_tpu(out)
+        preflight = validate_tpu(out, root=root, config_path=args.model_config)
         manifest.update({"tpu_backend": "tpu", "mesh_topology": preflight["mesh_shape"],
                          "jax_version": preflight["packages"]["jax"], "jaxlib_version": preflight["packages"]["jaxlib"]})
         if args.mode == "preflight":
