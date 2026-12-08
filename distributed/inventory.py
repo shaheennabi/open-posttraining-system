@@ -18,6 +18,7 @@ class DeviceInfo:
     core_on_chip: int | None = None
     slice_index: int | None = None
     is_addressable: bool | None = None
+    compute_capability: str | None = None
 
     @property
     def identity(self) -> str:
@@ -36,6 +37,7 @@ class DeviceInfo:
             core_on_chip=_optional_int(device, "core_on_chip"),
             slice_index=_optional_int(device, "slice_index"),
             is_addressable=_optional_bool(device, "is_addressable"),
+            compute_capability=_optional_compute_capability(device),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -49,6 +51,7 @@ class DeviceInfo:
             "core_on_chip": self.core_on_chip,
             "slice_index": self.slice_index,
             "is_addressable": self.is_addressable,
+            "compute_capability": self.compute_capability,
         }
 
 
@@ -145,3 +148,12 @@ def _optional_int(value: Any, name: str) -> int | None:
 def _optional_bool(value: Any, name: str) -> bool | None:
     result = _optional_attribute(value, name)
     return bool(result) if result is not None else None
+
+
+def _optional_compute_capability(value: Any) -> str | None:
+    result = _optional_attribute(value, "compute_capability")
+    if result is None:
+        return None
+    if isinstance(result, (tuple, list)) and len(result) == 2:
+        return f"{result[0]}.{result[1]}"
+    return str(result)

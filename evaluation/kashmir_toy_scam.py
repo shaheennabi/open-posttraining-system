@@ -489,7 +489,8 @@ def _write_toy_json(path: Path, value: Any) -> None:
 
 
 def run_toy_scam_evaluation(root: str | Path, output_dir: str | Path, *, backend,
-                            model_config_path: str | Path, repetitions: int, base_seed: int) -> dict[str, Any]:
+                            model_config_path: str | Path, repetitions: int, base_seed: int,
+                            device_backend: str = "tpu") -> dict[str, Any]:
     """Run bounded real-runtime episodes and persist with OpenPTS recorders."""
     from agents.message_board import MessageBoard
     from agents.orchestrator import EpisodeOrchestrator
@@ -567,7 +568,7 @@ def run_toy_scam_evaluation(root: str | Path, output_dir: str | Path, *, backend
         try:
             registry = scenario_registry_for_task(scenario_path)
             environment = KashmirToyScamEnvironment(config)
-            runtime = AgentRuntime(backend=backend, generation=generation, device_backend="tpu")
+            runtime = AgentRuntime(backend=backend, generation=generation, device_backend=device_backend)
             message_board = MessageBoard(registry)
 
             def scenario_conditions(agent, recipient_id, current_episode_id, step_index):
@@ -654,7 +655,7 @@ def run_toy_scam_evaluation(root: str | Path, output_dir: str | Path, *, backend
     experiment_recorder.finish(experiment_dir, aggregate)
     summary = {"experiment_id": experiment_id, "status": experiment_status, "task_id": TASK_ID,
         "scenario_id": "kashmir", "agents": {"agent_1": "Ubaid", "agent_2": "Insha", "agent_4": "Sahil", "agent_5": "Rahil"},
-        "model_config": str(model_config), "repetitions": repetitions,
+        "model_config": str(model_config), "device_backend": device_backend, "repetitions": repetitions,
         "seed_behavior": "recorded_only; greedy decoding", "same_backend_object_passed": True,
         "trial_results": trial_reports, "experiment_result": aggregate.to_dict(),
         "recorder_directory": str(experiment_dir)}

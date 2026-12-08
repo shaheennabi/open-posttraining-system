@@ -9,7 +9,7 @@ from safetensors.numpy import save_file
 
 from models.qwen3_4b import (KVCache, Qwen3Config, apply_rope, attention,
                              expected_shapes, inspect_checkpoint, rms_norm,
-                             transformer_block, qwen3_forward)
+                             transformer_block, qwen3_forward, load_qwen3_parameters)
 from models.device import DeviceSelection
 from models.qwen3_4b_backend import Qwen3_4BBackend
 from models.tensor_parallel import linear_partition_specs
@@ -137,6 +137,10 @@ def test_checkpoint_index_and_safetensors_shapes(tmp_path):
     index_path.write_text(json.dumps({"weight_map": {n: shard_path.name for n in tensors}}), encoding="utf-8")
     loaded_cfg, mapping = inspect_checkpoint(cfg_path, index_path)
     assert loaded_cfg.hidden_size == 16 and len(mapping) == len(tensors)
+    _, fp16_params = load_qwen3_parameters(cfg_path, index_path, execution_dtype="float16")
+    assert fp16_params["embed_tokens"].dtype == jnp.float16
+    assert fp16_params["final_norm"].dtype == jnp.float16
+    assert all(value.dtype == jnp.float16 for value in fp16_params["layers"].values())
 
 
 def test_tensor_parallel_partition_orientation():
@@ -167,6 +171,20 @@ def test_single_device_backend_can_be_instantiated_without_a_mesh():
         execution_mode="single_device")
     assert backend.execution_mode == "single_device"
     assert backend.tensor_parallel is None
+
+
+def test_parameter_placement_metadata_uses_actual_local_shard_buffers():
+    device = jax.devices("cpu")[0]
+    backend = Qwen3_4BBackend(
+        tiny_config(), {"embed_tokens": jnp.ones((2, 3), dtype=jnp.float32, device=device)}, object(),
+        selection=DeviceSelection("cpu", "cpu", device, len(jax.devices("cpu"))),
+        max_context_length=16, kv_cache_capacity=16,
+        config_path=Path(__file__).resolve().parents[1] / "configs/model/qwen3_4b.json",
+        execution_mode="single_device")
+    placement = backend.configuration_metadata["parameter_placement"]
+    assert placement["by_device"] == [{"platform": "cpu", "device_id": device.id,
+        "device_kind": device.device_kind, "parameter_shard_count": 1, "parameter_bytes": 24}]
+    assert "excludes runtime/allocator overhead" in placement["measurement"]
 
 
 def test_tpu_block_matches_unsharded_jax_reference():

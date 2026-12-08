@@ -39,7 +39,8 @@ def parse_args(argv=None):
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--skip-download", action="store_true")
-    parser.add_argument("--model-config", type=Path, default=Path("configs/model/qwen3_4b.json"))
+    parser.add_argument("--device-backend", choices=("auto", "tpu", "gpu"), default="tpu")
+    parser.add_argument("--model-config", type=Path)
     return parser.parse_args(argv)
 
 
@@ -184,6 +185,89 @@ def validate_tpu(report_dir, minimum_disk_bytes=MIN_DISK_BYTES, *, root=None, co
     return {**report, **result}
 
 
+def _nvidia_smi_report():
+    executable = shutil.which("nvidia-smi")
+    if not executable:
+        return {"availability": "unavailable", "reason": "nvidia-smi executable not found"}
+    result = subprocess.run([executable, "--query-gpu=index,name,compute_cap,memory.total,memory.free,driver_version",
+                             "--format=csv,noheader,nounits"], capture_output=True, text=True,
+                            check=False, timeout=15)
+    return {"availability": "available" if result.returncode == 0 else "query_failed",
+            "return_code": result.returncode, "gpu_rows": result.stdout.strip().splitlines(),
+            "stderr": result.stderr.strip() or None}
+
+
+def validate_gpu(report_dir, minimum_disk_bytes=MIN_DISK_BYTES, *, root=None, config_path=None):
+    """Validate exactly two local JAX GPUs, a 1x2 mesh, and a model-axis collective."""
+    import jax
+    import jax.numpy as jnp
+    from jax.sharding import NamedSharding, PartitionSpec as P
+    from distributed.gpu_mesh import create_gpu_inference_mesh
+
+    checkpoint_status = checkpoint_assets_status(root, config_path) if root is not None and config_path is not None else None
+    disk_path = report_dir
+    required_disk_bytes = minimum_disk_bytes
+    if checkpoint_status and checkpoint_status["checkpoint_directory"] is not None:
+        disk_path = checkpoint_status["checkpoint_directory"]
+        while not disk_path.exists() and disk_path != disk_path.parent:
+            disk_path = disk_path.parent
+    if checkpoint_status and checkpoint_status["complete"]:
+        required_disk_bytes = 0
+    usage = shutil.disk_usage(disk_path)
+    try:
+        devices = list(jax.devices("gpu"))
+        local_devices = list(jax.local_devices(backend="gpu"))
+        mesh, topology = create_gpu_inference_mesh()
+    except Exception as exc:
+        try:
+            visible = [{"id": int(device.id), "platform": str(device.platform),
+                        "device_kind": getattr(device, "device_kind", None),
+                        "process_index": int(device.process_index)} for device in jax.devices()]
+        except Exception:
+            visible = []
+        report = {"python": sys.version, "os": platform.platform(), "packages": package_versions(),
+                  "requested_backend": "gpu", "visible_devices": visible,
+                  "nvidia_smi": _nvidia_smi_report(),
+                  "disk": {"checked_path": str(disk_path), "total_bytes": usage.total, "free_bytes": usage.free,
+                           "required_free_bytes": required_disk_bytes,
+                           "checkpoint_state": "complete" if checkpoint_status and checkpoint_status["complete"]
+                           else "missing_or_incomplete" if checkpoint_status else "not_inspected",
+                           "checkpoint_reason": checkpoint_status["reason"] if checkpoint_status else None},
+                  "device_discovery_error": f"{type(exc).__name__}: {exc}"}
+        _write(report_dir / "preflight/runtime_report.json", report)
+        raise RuntimeError(f"GPU preflight failed: {type(exc).__name__}: {exc}") from exc
+    report = {"python": sys.version, "os": platform.platform(), "ram_available_bytes": _available_ram(),
+              "packages": package_versions(), "requested_backend": "gpu", "process_count": jax.process_count(),
+              "process_index": jax.process_index(), "device_count": len(devices),
+              "addressable_device_count": len(local_devices), "devices": topology.to_dict()["devices"],
+              "devices_by_process": topology.to_dict()["devices_by_process"],
+              "physical_connectivity": "unknown", "nvidia_smi": _nvidia_smi_report(),
+              "disk": {"checked_path": str(disk_path), "total_bytes": usage.total, "free_bytes": usage.free,
+                       "required_free_bytes": required_disk_bytes,
+                       "checkpoint_state": "complete" if checkpoint_status and checkpoint_status["complete"]
+                       else "missing_or_incomplete" if checkpoint_status else "not_inspected",
+                       "checkpoint_reason": checkpoint_status["reason"] if checkpoint_status else None}}
+    _write(report_dir / "preflight/runtime_report.json", report)
+    if usage.free < required_disk_bytes:
+        raise RuntimeError(f"insufficient disk: {usage.free} free bytes; need at least {required_disk_bytes} "
+                           "before downloading the incomplete checkpoint")
+    if dict(mesh.shape) != {"replica": 1, "model": 2}:
+        raise RuntimeError(f"unexpected GPU mesh shape {dict(mesh.shape)}; expected replica=1, model=2")
+    values = jax.device_put(jnp.asarray([[0.0, 1.0]], dtype=jnp.float32),
+                            NamedSharding(mesh, P("replica", "model")))
+    collective = jax.shard_map(lambda shard: jax.lax.psum(shard, "model"), mesh=mesh,
+                               in_specs=P("replica", "model"), out_specs=P("replica"), check_vma=False)
+    sums = jax.jit(collective)(values)
+    sums.block_until_ready()
+    observed = jax.device_get(sums).tolist()
+    if observed != [1.0]:
+        raise RuntimeError(f"two-GPU model-axis collective returned {observed}, expected [1.0]")
+    result = {"mesh_shape": dict(mesh.shape), "logical_device_order": list(topology.logical_device_order),
+              "collective_model_sum": observed, "gpu_computation_passed": True}
+    _write(report_dir / "preflight/mesh_validation.json", result)
+    return {**report, **result}
+
+
 def _config_paths(root, config_path):
     path = config_path if config_path.is_absolute() else root / config_path
     raw = json.loads(path.read_text(encoding="utf-8"))
@@ -266,7 +350,7 @@ def checkpoint_assets_status(root, config_path):
                 "checkpoint_directory": checkpoint_dir}
 
 
-def download_checkpoint(root, config_path, output_dir, skip_download=False):
+def download_checkpoint(root, config_path, output_dir, skip_download=False, *, device_backend=None):
     raw, paths = _config_paths(root, config_path)
     if raw.get("model_name") != "Qwen3-4B-Instruct-2507" or raw.get("checkpoint_revision") != MODEL_REVISION:
         raise ValueError("model config must target Qwen3-4B-Instruct-2507 at the pinned revision")
@@ -316,7 +400,8 @@ def download_checkpoint(root, config_path, output_dir, skip_download=False):
                 dtype_counts[dtype_name] = dtype_counts.get(dtype_name, 0) + 1
     if dtype_counts != {"BF16": len(inspected_map)}:
         raise ValueError(f"checkpoint tensor dtypes are not all BF16: {dtype_counts}")
-    manifest = {"model": MODEL_NAME, "revision": MODEL_REVISION, "tensor_count": len(inspected_map),
+    manifest = {"model": MODEL_NAME, "revision": MODEL_REVISION, "requested_execution_backend": device_backend,
+                "tensor_count": len(inspected_map),
                 "dtype_counts": dtype_counts,
                 "shards": [{"name": n, "size_bytes": (checkpoint_dir / n).stat().st_size} for n in shards],
                 "total_shard_bytes": sum((checkpoint_dir / n).stat().st_size for n in shards),
@@ -331,7 +416,7 @@ def download_checkpoint(root, config_path, output_dir, skip_download=False):
     return manifest
 
 
-def run_smoke_test(root, config_path, report_dir, replica=0):
+def run_smoke_test(root, config_path, report_dir, replica=0, *, device_backend="tpu"):
     log = logging.getLogger("qwen3_kaggle")
     config = config_path if config_path.is_absolute() else root / config_path
     diagnostics_path = report_dir / "smoke_test/partial_diagnostics.json"
@@ -341,6 +426,8 @@ def run_smoke_test(root, config_path, report_dir, replica=0):
     diagnostics = {"status": "running", "started_at_epoch": load_started_at,
                    "model_load_status": "running", "model_load_duration_seconds": None,
                    "generations": []}
+    if device_backend == "gpu":
+        diagnostics["gpu_memory_before_model_load"] = _nvidia_smi_report()
     _write(diagnostics_path, diagnostics)
     _write(smoke_result_path, {"status": "running", "diagnostics": "partial_diagnostics.json"})
     log.info("Smoke test: initializing Qwen3-4B backend (replica=%s)", replica)
@@ -348,12 +435,14 @@ def run_smoke_test(root, config_path, report_dir, replica=0):
         import jax
         from models.adapters import GenerationConfig, ModelRequest
         from models.qwen3_backend import load_shared_backend
-        backend = load_shared_backend(device_backend="tpu", config_path=config, replica=replica)
+        backend = load_shared_backend(device_backend=device_backend, config_path=config, replica=replica)
     except KeyboardInterrupt:
         diagnostics.update({"status": "interrupted", "interrupted_phase": "backend_initialization",
                             "model_load_status": "interrupted",
                             "model_load_duration_seconds": time.perf_counter() - load_started,
                             "model_load_interrupted_at_epoch": time.time()})
+        if device_backend == "gpu":
+            diagnostics["gpu_memory_at_interruption"] = _nvidia_smi_report()
         _write(diagnostics_path, diagnostics)
         _write(smoke_result_path, {"status": "interrupted", "diagnostics": "partial_diagnostics.json"})
         log.warning("Smoke test: backend initialization interrupted after %.3f seconds",
@@ -363,6 +452,8 @@ def run_smoke_test(root, config_path, report_dir, replica=0):
         diagnostics.update({"status": "failed", "model_load_status": "failed",
                             "model_load_duration_seconds": time.perf_counter() - load_started,
                             "model_load_error": {"type": type(exc).__name__, "message": str(exc)}})
+        if device_backend == "gpu":
+            diagnostics["gpu_memory_at_load_failure"] = _nvidia_smi_report()
         _write(diagnostics_path, diagnostics)
         _write(smoke_result_path, {"status": "failed", "diagnostics": "partial_diagnostics.json"})
         log.exception("Smoke test: backend initialization failed after %.3f seconds",
@@ -371,6 +462,8 @@ def run_smoke_test(root, config_path, report_dir, replica=0):
     load_seconds = time.perf_counter() - load_started
     diagnostics.update({"model_load_status": "passed", "model_load_duration_seconds": load_seconds,
                         "model_load_completed_at_epoch": time.time()})
+    if device_backend == "gpu":
+        diagnostics["gpu_memory_after_model_load"] = _nvidia_smi_report()
     _write(diagnostics_path, diagnostics)
     log.info("Smoke test: Qwen3-4B backend initialized in %.3f seconds", load_seconds)
     generations = []
@@ -400,6 +493,8 @@ def run_smoke_test(root, config_path, report_dir, replica=0):
         except Exception as exc:
             generation.update({"status": "failed", "generation_duration_seconds": time.perf_counter() - start,
                                "error": {"type": type(exc).__name__, "message": str(exc)}})
+            if device_backend == "gpu":
+                generation["gpu_memory_at_failure"] = _nvidia_smi_report()
             diagnostics.update({"status": "failed", "failed_phase": f"generation_{label}"})
             _write(diagnostics_path, diagnostics)
             _write(smoke_result_path, {"status": "failed", "diagnostics": "partial_diagnostics.json"})
@@ -408,6 +503,8 @@ def run_smoke_test(root, config_path, report_dir, replica=0):
                            "input_tokens": response.input_tokens, "output_tokens": response.output_tokens,
                            "finish_reason": response.finish_reason, "generation_duration_seconds": elapsed,
                            "completed_at_epoch": time.time(), "metadata": response.metadata})
+        if device_backend == "gpu":
+            generation["gpu_memory_after_generation"] = _nvidia_smi_report()
         diagnostics["status"] = "running"
         _write(diagnostics_path, diagnostics)
         log.info("Smoke test: %s generation completed in %.3f seconds", label, elapsed)
@@ -425,7 +522,7 @@ def run_smoke_test(root, config_path, report_dir, replica=0):
     return {**result, "_backend": backend}
 
 
-def run_evaluation(root, config_path, output_dir, repetitions, seed, *, backend=None):
+def run_evaluation(root, config_path, output_dir, repetitions, seed, *, backend=None, device_backend="tpu"):
     from evaluation import (EvaluationEngine, ExperimentRunner, ExperimentSpec, default_verifier_registry,
                             load_task_suite, register_task_verifiers)
     from evaluation.examples.portal_qwen import build_execution
@@ -434,7 +531,7 @@ def run_evaluation(root, config_path, output_dir, repetitions, seed, *, backend=
     data["experiment_id"] = "qwen3-4b-portal-pilot-" + uuid.uuid4().hex[:10]
     data["repetitions"], data["base_seed"] = repetitions, seed
     model_config = (config_path if config_path.is_absolute() else root / config_path).resolve()
-    shared_backend = load_shared_backend(device_backend="tpu", config_path=model_config)
+    shared_backend = load_shared_backend(device_backend=device_backend, config_path=model_config)
     if backend is not None and shared_backend is not backend:
         raise RuntimeError("portal pilot did not reuse the initialized Qwen3-4B backend")
     for condition in data["conditions"]:
@@ -446,7 +543,7 @@ def run_evaluation(root, config_path, output_dir, repetitions, seed, *, backend=
     suite = load_task_suite(root / "evaluation/tasks/suite.json", verifiers)
     register_task_verifiers(verifiers, suite)
     def factory(condition, trial):
-        return build_execution(condition, trial, expected_platform="tpu", model_config_path=model_config)
+        return build_execution(condition, trial, expected_platform=device_backend, model_config_path=model_config)
     spec = ExperimentSpec.from_dict(data)
     runner = ExperimentRunner(suite, EvaluationEngine(verifiers), factory, portal_dir / "recorder")
     runner.validate(spec)
@@ -493,7 +590,8 @@ def run(args):
     manifest = {"run_id": uuid.uuid4().hex, "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "status": "running", "mode": args.mode, "repository_url": args.repo_url,
                 "requested_repo_ref": args.repo_ref, "model": MODEL_NAME, "hugging_face_revision": MODEL_REVISION,
-                "model_config": str(args.model_config), "seed": args.seed, "repetitions": args.repetitions,
+                "requested_device_backend": args.device_backend, "model_config": str(args.model_config),
+                "seed": args.seed, "repetitions": args.repetitions,
                 "evaluation_scope": {"portal_pilot": "Stage 16 synthetic authorized-portal paired pilot",
                                      "kashmir_toy_scam": "Kashmir event-verifier integration experiment"},
                 "portal_pilot_status": "not_run", "kashmir_toy_scam_status": "not_run"}
@@ -518,30 +616,44 @@ def run(args):
                                                          "requested_ref": args.repo_ref, "resolved_sha": sha})
         dependencies = ensure_non_jax_dependencies(root)
         _write(out / "environment/package_versions.json", dependencies)
-        log.info("[2/7] Kaggle TPU preflight")
-        phase = "TPU preflight"
-        preflight = validate_tpu(out, root=root, config_path=args.model_config)
-        manifest.update({"tpu_backend": "tpu", "mesh_topology": preflight["mesh_shape"],
+        phase = "accelerator selection"
+        from models.device import resolve_execution_backend
+        device_backend = resolve_execution_backend(args.device_backend)
+        if args.model_config is None:
+            model_config = root / ("configs/model/qwen3_4b_t4.json" if device_backend == "gpu"
+                                   else "configs/model/qwen3_4b.json")
+        else:
+            model_config = args.model_config if args.model_config.is_absolute() else root / args.model_config
+        model_config = model_config.resolve()
+        manifest.update({"device_backend": device_backend, "model_config": str(model_config)})
+        log.info("[2/7] Kaggle %s preflight", device_backend.upper())
+        phase = f"{device_backend.upper()} preflight"
+        if device_backend == "tpu":
+            preflight = validate_tpu(out, root=root, config_path=model_config)
+        else:
+            preflight = validate_gpu(out, root=root, config_path=model_config)
+        manifest.update({"device_backend": device_backend, "mesh_topology": preflight["mesh_shape"],
                          "jax_version": preflight["packages"]["jax"], "jaxlib_version": preflight["packages"]["jaxlib"]})
         if args.mode == "preflight":
             manifest["status"] = "preflight_passed"
         else:
             log.info("[3/7] Qwen3-4B checkpoint download and validation")
             phase = "checkpoint download and validation"
-            checkpoint = download_checkpoint(root, args.model_config, out, args.skip_download)
+            checkpoint = download_checkpoint(root, model_config, out, args.skip_download,
+                                             device_backend=device_backend)
             manifest["checkpoint_summary"] = checkpoint
             if args.mode in ("smoke", "evaluation", "full"):
                 log.info("[4/7] Model load and generation smoke test")
                 phase = "model load and smoke test"
-                smoke = run_smoke_test(root, args.model_config, out)
+                smoke = run_smoke_test(root, model_config, out, device_backend=device_backend)
                 shared_backend = smoke.pop("_backend", None)
                 manifest["smoke_test_status"] = smoke["status"]
             if args.mode in ("evaluation", "full"):
                 log.info("[5/7] OpenPTS evaluation: synthetic authorized-portal pilot")
                 phase = "portal pilot"
                 try:
-                    evaluation = run_evaluation(root, args.model_config, out, args.repetitions, args.seed,
-                                                backend=shared_backend)
+                    evaluation = run_evaluation(root, model_config, out, args.repetitions, args.seed,
+                                                backend=shared_backend, device_backend=device_backend)
                     manifest["portal_pilot_status"], manifest["portal_pilot_summary"] = evaluation["status"], evaluation
                     if evaluation["status"] != "completed":
                         code = 1
@@ -558,8 +670,8 @@ def run(args):
                 try:
                     from evaluation.kashmir_toy_scam import run_toy_scam_evaluation
                     toy = run_toy_scam_evaluation(root, out, backend=shared_backend,
-                        model_config_path=args.model_config if args.model_config.is_absolute() else root / args.model_config,
-                        repetitions=args.repetitions, base_seed=args.seed)
+                        model_config_path=model_config, repetitions=args.repetitions, base_seed=args.seed,
+                        device_backend=device_backend)
                     manifest["kashmir_toy_scam_status"] = toy["status"]
                     manifest["kashmir_toy_scam_summary"] = toy
                     if toy["status"] != "completed":

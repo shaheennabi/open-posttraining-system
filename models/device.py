@@ -51,6 +51,37 @@ def resolve_device(backend: str = "auto") -> DeviceSelection:
     return DeviceSelection(backend, platform, device, device_count)
 
 
+def resolve_execution_backend(backend: str = "auto") -> str:
+    """Resolve auto to an explicitly supported TPU-8 or local GPU-2 platform."""
+    if backend not in {"auto", "gpu", "tpu"}:
+        raise ValueError("execution backend must be one of: auto, gpu, tpu")
+    if backend != "auto":
+        return backend
+    try:
+        devices = list(jax.devices())
+    except Exception as exc:
+        raise RuntimeError(f"automatic accelerator discovery failed in JAX: {exc}; expected TPU-8 or GPU-2") from exc
+    if not devices:
+        raise RuntimeError("automatic accelerator discovery found no JAX devices; expected TPU-8 or GPU-2")
+    platform = str(devices[0].platform)
+    if any(str(device.platform) != platform for device in devices):
+        raise RuntimeError(f"automatic accelerator discovery returned mixed platforms: {[d.platform for d in devices]}")
+    if platform == "gpu":
+        try:
+            local = list(jax.local_devices(backend="gpu"))
+        except Exception as exc:
+            raise RuntimeError(f"JAX detected GPU devices but cannot address local GPUs: {exc}") from exc
+        if len(devices) != 2 or len(local) != 2:
+            raise RuntimeError(f"auto detected platform gpu with {len(devices)} visible/{len(local)} local devices; expected exactly two")
+        process_owners = {int(device.process_index) for device in devices}
+        if process_owners != {int(jax.process_index())}:
+            raise RuntimeError(f"auto detected GPUs across process owners {sorted(process_owners)}; both must be local")
+        return "gpu"
+    if platform == "tpu":
+        return "tpu"
+    raise RuntimeError(f"auto detected unsupported JAX platform {platform!r}; expected TPU-8 or GPU-2, not CPU fallback")
+
+
 def place_parameter_tree(params: Any, device: Any) -> Any:
     """Place every parameter leaf on the selected device."""
     return jax.device_put(params, device=device)

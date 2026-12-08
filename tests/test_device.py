@@ -2,7 +2,7 @@ import jax.numpy as jnp
 import pytest
 
 import models.device as device_module
-from models.device import place_parameter_tree, resolve_device
+from models.device import place_parameter_tree, resolve_device, resolve_execution_backend
 from models.kv_cache import KVCache
 
 
@@ -63,3 +63,32 @@ def test_cpu_input_array_creation_is_available():
 
     assert values.device == selection.device
     assert values.device.platform == "cpu"
+
+
+def test_auto_execution_backend_accepts_exactly_two_local_gpus(monkeypatch):
+    devices = [FakeDevice("gpu", 0), FakeDevice("gpu", 1)]
+    monkeypatch.setattr(device_module.jax, "devices", lambda backend=None: devices)
+    monkeypatch.setattr(device_module.jax, "local_devices", lambda backend=None: devices)
+    monkeypatch.setattr(device_module.jax, "process_index", lambda: 0)
+    assert resolve_execution_backend("auto") == "gpu"
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_auto_execution_backend_rejects_non_two_gpu_topology(monkeypatch, count):
+    devices = [FakeDevice("gpu", i) for i in range(count)]
+    monkeypatch.setattr(device_module.jax, "devices", lambda backend=None: devices)
+    monkeypatch.setattr(device_module.jax, "local_devices", lambda backend=None: devices)
+    monkeypatch.setattr(device_module.jax, "process_index", lambda: 0)
+    with pytest.raises(RuntimeError, match="expected exactly two"):
+        resolve_execution_backend("auto")
+
+
+def test_auto_execution_backend_does_not_fall_back_to_cpu(monkeypatch):
+    monkeypatch.setattr(device_module.jax, "devices", lambda backend=None: [FakeDevice("cpu")])
+    with pytest.raises(RuntimeError, match="unsupported JAX platform 'cpu'"):
+        resolve_execution_backend("auto")
+
+
+def test_explicit_execution_backend_does_not_probe_or_fallback(monkeypatch):
+    monkeypatch.setattr(device_module.jax, "devices", lambda backend=None: pytest.fail("unexpected discovery"))
+    assert resolve_execution_backend("gpu") == "gpu"

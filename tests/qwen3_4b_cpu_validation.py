@@ -3,7 +3,7 @@
 import numpy as np
 import jax
 import jax.numpy as jnp
-from jax.sharding import NamedSharding, PartitionSpec as P
+from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 import json
 import os
 from pathlib import Path
@@ -83,15 +83,34 @@ def main():
                          num_key_value_heads=8, head_dim=2,
                          max_position_embeddings=32)
     source, layer = synthetic_source(config)
+    reference_params = {"embed_tokens": source["embed_tokens"], "final_norm": source["final_norm"],
+                        "layers": layer_to_stacked(layer)}
+    # The GPU configuration is a single replica across two model devices. Run
+    # that exact model degree on two forced CPU devices, without TPU hardware.
+    gpu_mesh = Mesh(np.asarray(devices[:2], dtype=object).reshape(1, 2),
+                    axis_names=("replica", "model"))
+    gpu_params = sharded_params(gpu_mesh, config, source)
+    gpu_runner = TensorParallelQwen3(config, gpu_params, gpu_mesh, cache_capacity=12,
+                                     cache_dtype=jnp.float16)
+    gpu_ids = jnp.asarray([[2, 5, 7]], jnp.int32)
+    gpu_logits = gpu_runner.forward(gpu_ids)
+    gpu_reference = qwen3_forward(gpu_ids, reference_params, config=config)[0]
+    np.testing.assert_allclose(np.asarray(gpu_logits), np.asarray(gpu_reference),
+                               rtol=.06, atol=.06,
+                               err_msg="two-way FP16-cache tensor parallel versus dense reference")
+    np.testing.assert_array_equal(np.asarray(gpu_runner.greedy_next(gpu_logits)),
+                                  np.asarray(jnp.argmax(gpu_reference[:, -1], axis=-1)))
+    assert gpu_runner.key_cache.dtype == jnp.float16
+    gpu_runner.reset()
+    assert gpu_runner.position == 0 and not bool(jnp.any(gpu_runner.key_cache))
+    gpu_runner.release()
+
     backend = load_synthetic_checkpoint(mesh, config, source, layer)
     assert backend.execution_mode == "tensor_parallel"
     assert backend.tensor_parallel is not None and backend.replica == 1
     assert backend.selection.device.id == 4
     params = sharded_params(mesh, config, source)
     assert "lm_head" not in params
-    reference_params = {"embed_tokens": source["embed_tokens"], "final_norm": source["final_norm"],
-                        "layers": layer_to_stacked(layer)}
-
     # Exercise each projection and the model-axis row reduction against dense JAX.
     rng = np.random.default_rng(17)
     x = jnp.asarray(rng.normal(size=(2, 3, config.hidden_size)), jnp.bfloat16)

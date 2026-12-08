@@ -10,6 +10,8 @@
   "kv_cache_capacity": 2048,
   "execution_mode": "tensor_parallel",
   "mesh_platform": "tpu",
+  "execution_dtype": "bfloat16",
+  "kv_cache_dtype": "bfloat16",
   "logical_device_order": null,
   "use_chat_template": true,
   "enable_thinking": false

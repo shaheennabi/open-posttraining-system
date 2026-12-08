@@ -1,0 +1,18 @@
+{
+  "model_name": "Qwen3-4B-Instruct-2507",
+  "checkpoint_path": "models/qwen3-4b",
+  "tokenizer_path": "models/qwen3-4b/tokenizer.json",
+  "tokenizer_config_path": "models/qwen3-4b/tokenizer_config.json",
+  "architecture_config_path": "models/qwen3-4b/config.json",
+  "checkpoint_index_path": "models/qwen3-4b/model.safetensors.index.json",
+  "checkpoint_revision": "cdbee75f17c01a7cc42f958dc650907174af0554",
+  "max_context_length": 2048,
+  "kv_cache_capacity": 2048,
+  "execution_mode": "tensor_parallel",
+  "mesh_platform": "gpu",
+  "execution_dtype": "float16",
+  "kv_cache_dtype": "float16",
+  "logical_device_order": null,
+  "use_chat_template": true,
+  "enable_thinking": false
+}

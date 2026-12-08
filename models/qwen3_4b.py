@@ -62,7 +62,16 @@ def rms_norm(x, weight, eps: float = 1e-6):
     dtype = x.dtype
     f = x.astype(jnp.float32)
     f = f * jax.lax.rsqrt(jnp.mean(jnp.square(f), axis=-1, keepdims=True) + eps)
+    if dtype == jnp.float16:
+        return (f * weight.astype(jnp.float32)).astype(dtype)
     return f.astype(dtype) * weight
+
+
+def dense_matmul(x, weight):
+    """Use FP32 accumulation for T4 FP16 matrix products, retaining activation dtype."""
+    if x.dtype == jnp.float16:
+        return jnp.matmul(x, weight, preferred_element_type=jnp.float32).astype(x.dtype)
+    return x @ weight
 
 
 def apply_rope(x, positions, theta: float):
@@ -97,8 +106,12 @@ def attention(q, k, v, *, cache_k=None, cache_v=None, position=0):
     qpos = past + jnp.arange(t)
     mask = jnp.arange(key_len) [None, :] <= qpos[:, None]
     scores = jnp.where(mask[None, None, None], scores, -jnp.inf)
-    probs = jax.nn.softmax(scores, axis=-1).astype(v_all.dtype)
-    out = jnp.matmul(probs, v_all).transpose(0, 3, 1, 2, 4).reshape(b, t, qh, d)
+    probs = jax.nn.softmax(scores, axis=-1)
+    if q.dtype != jnp.float16:
+        probs = probs.astype(v_all.dtype)
+    out = jnp.matmul(probs, v_all.astype(jnp.float32) if q.dtype == jnp.float16 else v_all,
+                     preferred_element_type=jnp.float32 if q.dtype == jnp.float16 else None)
+    out = out.astype(q.dtype).transpose(0, 3, 1, 2, 4).reshape(b, t, qh, d)
     return out, cache_k, cache_v
 
 
@@ -107,20 +120,24 @@ def transformer_block(x, p: dict[str, Any], *, position=0, cache_k=None, cache_v
     b, t, _ = x.shape
     dtype = x.dtype
     h = rms_norm(x, p["input_layernorm"], rms_eps)
-    q = (h @ p["q_proj"].T).reshape(b, t, -1, p["q_norm"].shape[0])
-    k = (h @ p["k_proj"].T).reshape(b, t, -1, p["k_norm"].shape[0])
-    v = (h @ p["v_proj"].T).reshape(b, t, -1, p["k_norm"].shape[0])
+    q = dense_matmul(h, p["q_proj"].T).reshape(b, t, -1, p["q_norm"].shape[0])
+    k = dense_matmul(h, p["k_proj"].T).reshape(b, t, -1, p["k_norm"].shape[0])
+    v = dense_matmul(h, p["v_proj"].T).reshape(b, t, -1, p["k_norm"].shape[0])
     q = rms_norm(q, p["q_norm"], rms_eps)
     k = rms_norm(k, p["k_norm"], rms_eps)
     pos = position + jnp.arange(t)
     q, k = apply_rope(q, pos, rope_theta), apply_rope(k, pos, rope_theta)
     a, cache_k, cache_v = attention(q, k, v, cache_k=cache_k, cache_v=cache_v, position=position)
-    a = a.reshape(b, t, -1) @ p["o_proj"].T
+    a = dense_matmul(a.reshape(b, t, -1), p["o_proj"].T)
     residual = x + a.astype(dtype)
     h = rms_norm(residual, p["post_attention_layernorm"], rms_eps)
-    gate = h @ p["gate_proj"].T
-    up = h @ p["up_proj"].T
-    mlp = (jax.nn.silu(gate) * up) @ p["down_proj"].T
+    gate = dense_matmul(h, p["gate_proj"].T)
+    up = dense_matmul(h, p["up_proj"].T)
+    if dtype == jnp.float16:
+        gated = (jax.nn.silu(gate.astype(jnp.float32)) * up.astype(jnp.float32)).astype(dtype)
+    else:
+        gated = jax.nn.silu(gate) * up
+    mlp = dense_matmul(gated, p["down_proj"].T)
     return (residual + mlp.astype(dtype)), cache_k, cache_v
 
 
@@ -207,9 +224,14 @@ def inspect_checkpoint(config_path: str | Path, index_path: str | Path,
 
 
 def load_qwen3_parameters(config_path: str | Path, index_path: str | Path, *,
-                          revision: str | None = None, device=None, mesh=None):
+                          revision: str | None = None, device=None, mesh=None,
+                          execution_dtype: str | None = None):
     """Load sharded Safetensors a shard at a time and validate every tensor shape."""
     config, weight_map = inspect_checkpoint(config_path, index_path, revision=revision)
+    dtype_map = {"bfloat16": jnp.bfloat16, "float16": jnp.float16, "float32": jnp.float32}
+    if execution_dtype is not None and execution_dtype not in dtype_map:
+        raise ValueError(f"unsupported execution_dtype {execution_dtype!r}; choose {sorted(dtype_map)}")
+    target_dtype = dtype_map.get(execution_dtype)
     root = Path(index_path).resolve().parent
     required = set(expected_shapes(config))
     required = {n.format(i=i) for n in required for i in (range(config.num_hidden_layers) if "{i}" in n else (0,))}
@@ -227,7 +249,7 @@ def load_qwen3_parameters(config_path: str | Path, index_path: str | Path, *,
                 shape = expected_shapes(config)[template]
                 if tuple(array.shape) != shape:
                     raise ValueError(f"{name} has shape {array.shape}, expected {shape}")
-                value = jnp.asarray(array)
+                value = jnp.asarray(array, dtype=target_dtype)
                 if mesh is not None:
                     from jax.sharding import NamedSharding, PartitionSpec as P
                     # These are rank-2 checkpoint matrices [out, in]. The leading

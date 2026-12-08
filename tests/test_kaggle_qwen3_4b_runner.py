@@ -130,9 +130,46 @@ def test_cli_defaults_to_full_and_accepts_options(tmp_path):
     args = runner.parse_args([])
     assert args.mode == "full"
     assert args.repo_ref == runner.DEFAULT_REPO_REF
-    assert args.model_config == Path("configs/model/qwen3_4b.json")
+    assert args.device_backend == "tpu"
+    assert args.model_config is None
     selected = runner.parse_args(["--mode", "smoke", "--repetitions", "3", "--seed", "7", "--skip-download"])
     assert (selected.mode, selected.repetitions, selected.seed, selected.skip_download) == ("smoke", 3, 7, True)
+
+
+def test_gpu_smoke_selects_t4_config_and_propagates_backend(tmp_path):
+    args = runner.parse_args(["--mode", "smoke", "--device-backend", "gpu",
+                              "--output-dir", str(tmp_path / "results")])
+    root = tmp_path / "repo"
+    root.mkdir()
+    backend = object()
+    selected = {}
+
+    def preflight(_out, **kwargs):
+        selected["preflight_config"] = kwargs["config_path"]
+        return {"mesh_shape": {"replica": 1, "model": 2}, "packages": {"jax": "x", "jaxlib": "x"}}
+
+    def download(_root, config, _out, _skip, **kwargs):
+        selected["download_config"] = config
+        selected["download_backend"] = kwargs["device_backend"]
+        return {}
+
+    def smoke(_root, config, _out, **kwargs):
+        selected["smoke_config"] = config
+        selected["smoke_backend"] = kwargs["device_backend"]
+        return {"status": "passed", "_backend": backend}
+
+    with mock.patch("models.device.resolve_execution_backend", return_value="gpu"), \
+            mock.patch.object(runner, "bootstrap_repository", return_value=(root, runner.DEFAULT_REPO_REF)), \
+            mock.patch.object(runner, "ensure_non_jax_dependencies", return_value={"before": {}, "after": {}}), \
+            mock.patch.object(runner, "validate_gpu", side_effect=preflight), \
+            mock.patch.object(runner, "download_checkpoint", side_effect=download), \
+            mock.patch.object(runner, "run_smoke_test", side_effect=smoke):
+        assert runner.run(args) == 0
+    expected = (root / "configs/model/qwen3_4b_t4.json").resolve()
+    assert selected == {"preflight_config": expected, "download_config": expected,
+                        "download_backend": "gpu", "smoke_config": expected, "smoke_backend": "gpu"}
+    manifest = json.loads((args.output_dir.resolve() / "run_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["device_backend"] == "gpu" and manifest["model_config"] == str(expected)
 
 
 def test_repository_discovery_and_checkout_ref_validation(tmp_path):
@@ -293,7 +330,7 @@ def test_evaluation_failure_preserves_prior_smoke_results(tmp_path):
     args = _args(tmp_path)
     root = tmp_path / "repo"
     root.mkdir()
-    def smoke(_root, _config, out):
+    def smoke(_root, _config, out, **_kwargs):
         runner._write(out / "smoke_test/smoke_test.json", {"status": "passed"})
         return {"status": "passed"}
     with mock.patch.object(runner, "bootstrap_repository", return_value=(root, runner.DEFAULT_REPO_REF)), \
@@ -437,7 +474,7 @@ def test_runner_catches_smoke_interrupt_marks_manifest_and_packages_partial_diag
     root = tmp_path / "repo"
     root.mkdir()
     out = args.output_dir.resolve()
-    def interrupt_smoke(_root, _config, report_dir):
+    def interrupt_smoke(_root, _config, report_dir, **_kwargs):
         runner._write(report_dir / "smoke_test/partial_diagnostics.json", {
             "status": "interrupted", "interrupted_phase": "generation_first",
             "generations": [{"run": "first", "status": "interrupted"}]})
@@ -543,7 +580,7 @@ def test_toy_failure_is_reported_and_preserves_portal_and_smoke_artifacts(tmp_pa
             mock.patch.object(runner, "ensure_non_jax_dependencies", return_value={"before": {}, "after": {}}), \
             mock.patch.object(runner, "validate_tpu", return_value={"mesh_shape": {"replica": 2, "model": 4}, "packages": {"jax": "x", "jaxlib": "x"}}), \
             mock.patch.object(runner, "download_checkpoint", return_value={}), \
-            mock.patch.object(runner, "run_smoke_test", side_effect=lambda *_: (runner._write(args.output_dir.resolve() / "smoke_test/smoke_test.json", {"status": "passed"}) or {"status": "passed", "_backend": backend})), \
+            mock.patch.object(runner, "run_smoke_test", side_effect=lambda *_, **__: (runner._write(args.output_dir.resolve() / "smoke_test/smoke_test.json", {"status": "passed"}) or {"status": "passed", "_backend": backend})), \
             mock.patch.object(runner, "run_evaluation", side_effect=portal), \
             mock.patch("evaluation.kashmir_toy_scam.run_toy_scam_evaluation", side_effect=RuntimeError("toy integration failed")):
         assert runner.run(args) == 1

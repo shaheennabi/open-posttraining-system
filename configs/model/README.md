@@ -1,6 +1,6 @@
 # Model config: Qwen3-0.6B backend settings
 
-This directory contains one model selection/configuration file: [qwen3_0_6b.json](qwen3_0_6b.json). The file names the checkpoint/tokenizer assets and chat formatting flags consumed by models/qwen3_backend.py. It does not contain the model weights.
+This directory contains the Qwen3-0.6B default selection and explicit Qwen3-4B execution profiles. The files name checkpoint/tokenizer assets and chat formatting flags consumed by the model backends; they do not contain model weights.
 
 ## Fields in the JSON
 
@@ -15,6 +15,15 @@ This directory contains one model selection/configuration file: [qwen3_0_6b.json
 | enable_thinking | Whether the chat template enables the model's thinking mode. |
 
 The four paths point under models/qwen/ by default. Those downloaded assets are ignored by Git and must exist on the machine that loads the backend.
+
+## Qwen3-4B profiles
+
+| File | Execution target | Precision | Mesh |
+|---|---|---|---|
+| [qwen3_4b.json](qwen3_4b.json) | TPU | BF16 weights and KV cache | 2 replicas × 4 model shards |
+| [qwen3_4b_t4.json](qwen3_4b_t4.json) | Two local GPUs, intended for Tesla T4 | FP16 weights and KV cache, FP32 accumulation for sensitive operations | 1 replica × 2 model shards |
+
+Both profiles point to the same pinned Qwen3-4B checkpoint. The GPU profile requires two local JAX GPUs and does not silently fall back to CPU. Use the existing Kaggle runner with `--device-backend gpu --model-config configs/model/qwen3_4b_t4.json` to select it. A CPU sharding validation is available; it does not claim physical T4 validation.
 
 ## Load it
 

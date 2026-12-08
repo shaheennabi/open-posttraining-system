@@ -35,3 +35,29 @@ Checkpoint-oriented JAX partition specs use:
 Q/K/V produce local 8 query heads and 2 KV heads per chip. Attention O and MLP down use model-axis `psum` reductions. The vocabulary-parallel lookup masks to local rows and combines hidden vectors with `psum`; the tied output projection retains local vocabulary logits and greedy selection reduces only the maximum score and token ID. Hidden residuals are placed with `P("replica", None, None)`. KV arrays use `P(None, "replica", None, "model", None)`, keeping each row's requests and cache slots distinct.
 
 The optional TPU test compares a complete synthetic transformer block against the unsharded JAX reference. Full-checkpoint block, prefill, decode, and two-row throughput still require the target TPU deployment and checkpoint files. No TPU validation is claimed from the local CPU environment.
+
+## Two Tesla T4 GPUs
+
+`configs/model/qwen3_4b_t4.json` is the two-GPU execution profile. It uses the same pinned checkpoint and tokenizer paths as the TPU profile, with a `(replica=1, model=2)` mesh. It requires exactly two local JAX GPUs in one process; there is no CPU fallback. The profile sets model weights and the KV cache to FP16. FP16 activations use FP32 accumulation for dense products, attention softmax/value accumulation, and the gated MLP product. RMSNorm reductions, tied vocabulary logits, and greedy token selection use FP32.
+
+The target is two Tesla T4 devices (compute capability 7.5). T4 does not provide BF16 Tensor Core execution, so this profile converts the BF16 checkpoint tensors to FP16 as they load. The checkpoint files remain unchanged. Local CPU validation runs the same two-way sharding and compares its outputs and token choices with unsharded JAX; this is a software check, not a substitute for running on two physical T4s.
+
+For a new Linux development environment, the repository provides the `.[gpu]` and `.[gpu-cuda12]` extras; select the extra compatible with the installed driver/runtime. On Kaggle, inspect the preinstalled JAX/jaxlib versions and `nvidia-smi` first. The runner deliberately does not install or upgrade JAX/CUDA; GPU discovery through JAX is the compatibility check and fails with diagnostics when the active build cannot reach the GPUs.
+
+Run the existing runner in smoke mode:
+
+```bash
+python scripts/kaggle/run_qwen3_4b_evaluation.py --mode smoke --device-backend gpu --model-config configs/model/qwen3_4b_t4.json
+```
+
+Use `--mode full --device-backend gpu --model-config configs/model/qwen3_4b_t4.json` to run both evaluations. Two-way sharding, the model-axis collective, and device topology are checked before loading. The preflight report records JAX package versions, GPU identity/capability, driver and free memory reported by `nvidia-smi`, device ordering, and the collective result. If the checkpoint and tokenizer assets are already complete and validated, disk preflight does not reserve another checkpoint download. The first real T4 execution is still required to validate CUDA/JAX compatibility, memory headroom, compilation, and end-to-end generation on that hardware.
+
+The FP16 weights are approximately 4.02 GB per GPU when evenly sharded (8.045 GB decimal total); the full 2,048-token FP16 KV cache is about 144 MiB per GPU. These are tensor-size estimates, not observed allocations, and exclude activations, compiler temporaries, and allocator overhead. The smoke diagnostics record actual parameter shard-buffer byte counts and point-in-time `nvidia-smi` memory snapshots; they do not claim peak-memory measurements.
+
+For the final eight-device TPU evaluation, use the existing TPU profile and runner:
+
+```bash
+python scripts/kaggle/run_qwen3_4b_evaluation.py --mode full --device-backend tpu --model-config configs/model/qwen3_4b.json
+```
+
+Validation status: the two-way mesh and FP16-path math are CPU-tested using forced logical JAX CPU devices. No physical T4 GPU or Kaggle TPU hardware run has been performed for this change.

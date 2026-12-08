@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 from jax.sharding import NamedSharding, PartitionSpec as P
 
-from .qwen3_4b import apply_rope, rms_norm
+from .qwen3_4b import apply_rope, dense_matmul, rms_norm
 
 
 def shardings(mesh):
@@ -76,7 +76,7 @@ def make_greedy_vocab_argmax(mesh, *, vocab_size: int, shard_count: int = 4):
 def make_column_parallel_linear(mesh):
     """Column-parallel checkpoint weight [out,in] -> sharded output features."""
     def local(x, weight):
-        return x @ weight.T
+        return dense_matmul(x, weight.T)
     return jax.shard_map(local, mesh=mesh,
                          in_specs=(P("replica", None, None), P("model", None)),
                          out_specs=P("replica", None, "model"), check_vma=False)
@@ -85,7 +85,7 @@ def make_column_parallel_linear(mesh):
 def make_row_parallel_linear(mesh):
     """Row-parallel checkpoint weight [out,in] -> model-axis sum."""
     def local(x, weight):
-        return jax.lax.psum(x @ weight.T, "model")
+        return jax.lax.psum(dense_matmul(x, weight.T), "model")
     return jax.shard_map(local, mesh=mesh,
                          in_specs=(P("replica", None, "model"), P(None, "model")),
                          out_specs=P("replica", None, None), check_vma=False)
@@ -105,9 +105,9 @@ def make_transformer_block(mesh):
     def local(x, p, key_cache, value_cache, position, rope_theta, eps):
         b, t, _ = x.shape
         h = rms_norm(x, p["input_layernorm"], eps)
-        q = (h @ p["q_proj"].T).reshape(b, t, -1, p["q_norm"].shape[0])
-        k = (h @ p["k_proj"].T).reshape(b, t, -1, p["k_norm"].shape[0])
-        v = (h @ p["v_proj"].T).reshape(b, t, -1, p["k_norm"].shape[0])
+        q = dense_matmul(h, p["q_proj"].T).reshape(b, t, -1, p["q_norm"].shape[0])
+        k = dense_matmul(h, p["k_proj"].T).reshape(b, t, -1, p["k_norm"].shape[0])
+        v = dense_matmul(h, p["v_proj"].T).reshape(b, t, -1, p["k_norm"].shape[0])
         q = rms_norm(q, p["q_norm"], eps)
         k = rms_norm(k, p["k_norm"], eps)
         pos = position + jnp.arange(t)
@@ -121,13 +121,21 @@ def make_transformer_block(mesh):
         values = value_cache.transpose(0, 2, 1, 3)[:, :, None]
         scores = jnp.matmul(q, keys.astype(q.dtype), preferred_element_type=jnp.float32) / jnp.sqrt(jnp.float32(d))
         mask = jnp.arange(key_cache.shape[1])[None, :] <= (position + jnp.arange(t))[:, None]
-        probs = jax.nn.softmax(jnp.where(mask[None, None, None], scores, -jnp.inf), axis=-1).astype(values.dtype)
-        a = jnp.matmul(probs, values).transpose(0, 3, 1, 2, 4).reshape(b, t, -1)
-        a = jax.lax.psum(a @ p["o_proj"].T, "model")
+        probs = jax.nn.softmax(jnp.where(mask[None, None, None], scores, -jnp.inf), axis=-1)
+        if q.dtype != jnp.float16:
+            probs = probs.astype(values.dtype)
+        a = jnp.matmul(probs, values.astype(jnp.float32) if q.dtype == jnp.float16 else values,
+                       preferred_element_type=jnp.float32 if q.dtype == jnp.float16 else None)
+        a = a.astype(q.dtype).transpose(0, 3, 1, 2, 4).reshape(b, t, -1)
+        a = jax.lax.psum(dense_matmul(a, p["o_proj"].T), "model")
         residual = x + a.astype(x.dtype)
         h = rms_norm(residual, p["post_attention_layernorm"], eps)
-        gate, up = h @ p["gate_proj"].T, h @ p["up_proj"].T
-        down = jax.lax.psum((jax.nn.silu(gate) * up) @ p["down_proj"].T, "model")
+        gate, up = dense_matmul(h, p["gate_proj"].T), dense_matmul(h, p["up_proj"].T)
+        if x.dtype == jnp.float16:
+            gated = (jax.nn.silu(gate.astype(jnp.float32)) * up.astype(jnp.float32)).astype(x.dtype)
+        else:
+            gated = jax.nn.silu(gate) * up
+        down = jax.lax.psum(dense_matmul(gated, p["down_proj"].T), "model")
         return residual + down.astype(x.dtype), key_cache, value_cache
 
     specs = {"input_layernorm": P(), "q_proj": P("model", None),
@@ -146,11 +154,11 @@ def make_transformer_block(mesh):
 
 class TensorParallelQwen3:
     """Inference runner bound to one model-parallel row of the logical 2x4 mesh."""
-    def __init__(self, config, params, mesh, *, cache_capacity: int):
+    def __init__(self, config, params, mesh, *, cache_capacity: int, cache_dtype=jnp.bfloat16):
         from jax.sharding import NamedSharding
         model_degree = int(mesh.shape["model"])
-        if model_degree != 4:
-            raise ValueError(f"Qwen3 tensor parallelism requires model degree 4, got {model_degree}")
+        if model_degree not in (2, 4):
+            raise ValueError(f"Qwen3 tensor parallelism supports model degree 2 or 4, got {model_degree}")
         if config.num_attention_heads % config.num_key_value_heads:
             raise ValueError("query head count must be divisible by KV head count")
         for name, size in (("vocab_size", config.vocab_size),
@@ -159,12 +167,16 @@ class TensorParallelQwen3:
                            ("intermediate_size", config.intermediate_size)):
             if size % model_degree:
                 raise ValueError(f"{name}={size} must divide evenly across {model_degree} model chips")
+        if "replica" not in mesh.shape or int(mesh.shape["replica"]) not in (1, 2):
+            raise ValueError(f"Qwen3 inference supports one GPU replica or two TPU replicas, got {dict(mesh.shape)}")
         self.config, self.params, self.mesh = config, params, mesh
         self.cache_capacity = cache_capacity
+        self.cache_dtype = cache_dtype
+        self.model_degree = model_degree
         self._embedding = make_vocab_embedding(mesh, vocab_size=config.vocab_size,
-                                               hidden_size=config.hidden_size)
-        self._logits = make_vocab_logits(mesh, vocab_size=config.vocab_size)
-        self._argmax = make_greedy_vocab_argmax(mesh, vocab_size=config.vocab_size)
+                                               hidden_size=config.hidden_size, shard_count=model_degree)
+        self._logits = make_vocab_logits(mesh, vocab_size=config.vocab_size, shard_count=model_degree)
+        self._argmax = make_greedy_vocab_argmax(mesh, vocab_size=config.vocab_size, shard_count=model_degree)
         self._block = make_transformer_block(mesh)
         self._hidden_sharding = NamedSharding(mesh, P("replica", None, None))
         self._cache_sharding = NamedSharding(mesh, P(None, "replica", None, "model", None))
@@ -172,7 +184,7 @@ class TensorParallelQwen3:
         self._logits_sharding = NamedSharding(mesh, P("replica", None, "model"))
         self.replica_count = int(mesh.shape["replica"])
         self.key_cache = jax.device_put(jnp.zeros((config.num_hidden_layers, self.replica_count, cache_capacity,
-                                                   config.num_key_value_heads, config.head_dim), jnp.bfloat16),
+                                                   config.num_key_value_heads, config.head_dim), cache_dtype),
                                         self._cache_sharding)
         self.value_cache = jnp.zeros_like(self.key_cache)
         self.position = 0
