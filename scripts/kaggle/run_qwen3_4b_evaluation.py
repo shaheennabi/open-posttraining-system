@@ -241,29 +241,96 @@ def download_checkpoint(root, config_path, output_dir, skip_download=False):
 
 
 def run_smoke_test(root, config_path, report_dir, replica=0):
-    import jax
-    from models.adapters import GenerationConfig, ModelRequest
-    from models.qwen3_backend import load_shared_backend
+    log = logging.getLogger("qwen3_kaggle")
     config = config_path if config_path.is_absolute() else root / config_path
-    started = time.perf_counter()
-    backend = load_shared_backend(device_backend="tpu", config_path=config, replica=replica)
-    load_seconds = time.perf_counter() - started
+    diagnostics_path = report_dir / "smoke_test/partial_diagnostics.json"
+    smoke_result_path = report_dir / "smoke_test/smoke_test.json"
+    load_started_at = time.time()
+    load_started = time.perf_counter()
+    diagnostics = {"status": "running", "started_at_epoch": load_started_at,
+                   "model_load_status": "running", "model_load_duration_seconds": None,
+                   "generations": []}
+    _write(diagnostics_path, diagnostics)
+    _write(smoke_result_path, {"status": "running", "diagnostics": "partial_diagnostics.json"})
+    log.info("Smoke test: initializing Qwen3-4B backend (replica=%s)", replica)
+    try:
+        import jax
+        from models.adapters import GenerationConfig, ModelRequest
+        from models.qwen3_backend import load_shared_backend
+        backend = load_shared_backend(device_backend="tpu", config_path=config, replica=replica)
+    except KeyboardInterrupt:
+        diagnostics.update({"status": "interrupted", "interrupted_phase": "backend_initialization",
+                            "model_load_status": "interrupted",
+                            "model_load_duration_seconds": time.perf_counter() - load_started,
+                            "model_load_interrupted_at_epoch": time.time()})
+        _write(diagnostics_path, diagnostics)
+        _write(smoke_result_path, {"status": "interrupted", "diagnostics": "partial_diagnostics.json"})
+        log.warning("Smoke test: backend initialization interrupted after %.3f seconds",
+                    diagnostics["model_load_duration_seconds"])
+        raise
+    except Exception as exc:
+        diagnostics.update({"status": "failed", "model_load_status": "failed",
+                            "model_load_duration_seconds": time.perf_counter() - load_started,
+                            "model_load_error": {"type": type(exc).__name__, "message": str(exc)}})
+        _write(diagnostics_path, diagnostics)
+        _write(smoke_result_path, {"status": "failed", "diagnostics": "partial_diagnostics.json"})
+        log.exception("Smoke test: backend initialization failed after %.3f seconds",
+                      diagnostics["model_load_duration_seconds"])
+        raise
+    load_seconds = time.perf_counter() - load_started
+    diagnostics.update({"model_load_status": "passed", "model_load_duration_seconds": load_seconds,
+                        "model_load_completed_at_epoch": time.time()})
+    _write(diagnostics_path, diagnostics)
+    log.info("Smoke test: Qwen3-4B backend initialized in %.3f seconds", load_seconds)
     generations = []
     for label in ("first", "second"):
         start = time.perf_counter()
-        response = backend.generate(ModelRequest("Reply with a short greeting.", GenerationConfig(max_new_tokens=12)))
-        jax.effects_barrier()
-        elapsed = time.perf_counter() - start
-        if not isinstance(response.generated_text, str) or not response.generated_text.strip():
-            raise RuntimeError(f"{label} generation returned empty text")
+        generation = {"run": label, "status": "running", "started_at_epoch": time.time(),
+                      "generation_duration_seconds": None}
+        diagnostics["generations"].append(generation)
+        _write(diagnostics_path, diagnostics)
+        log.info("Smoke test: starting %s generation", label)
+        try:
+            response = backend.generate(ModelRequest("Reply with a short greeting.", GenerationConfig(max_new_tokens=12)))
+            # Wait for all asynchronous JAX work before treating this generation as complete.
+            jax.effects_barrier()
+            elapsed = time.perf_counter() - start
+            if not isinstance(response.generated_text, str) or not response.generated_text.strip():
+                raise RuntimeError(f"{label} generation returned empty text")
+        except KeyboardInterrupt:
+            generation.update({"status": "interrupted", "generation_duration_seconds": time.perf_counter() - start,
+                               "interrupted_at_epoch": time.time()})
+            diagnostics.update({"status": "interrupted", "interrupted_phase": f"generation_{label}"})
+            _write(diagnostics_path, diagnostics)
+            _write(smoke_result_path, {"status": "interrupted", "diagnostics": "partial_diagnostics.json"})
+            log.warning("Smoke test: %s generation interrupted after %.3f seconds", label,
+                        generation["generation_duration_seconds"])
+            raise
+        except Exception as exc:
+            generation.update({"status": "failed", "generation_duration_seconds": time.perf_counter() - start,
+                               "error": {"type": type(exc).__name__, "message": str(exc)}})
+            diagnostics.update({"status": "failed", "failed_phase": f"generation_{label}"})
+            _write(diagnostics_path, diagnostics)
+            _write(smoke_result_path, {"status": "failed", "diagnostics": "partial_diagnostics.json"})
+            raise
+        generation.update({"status": "passed", "generated_text": response.generated_text,
+                           "input_tokens": response.input_tokens, "output_tokens": response.output_tokens,
+                           "finish_reason": response.finish_reason, "generation_duration_seconds": elapsed,
+                           "completed_at_epoch": time.time(), "metadata": response.metadata})
+        diagnostics["status"] = "running"
+        _write(diagnostics_path, diagnostics)
+        log.info("Smoke test: %s generation completed in %.3f seconds", label, elapsed)
         generations.append({"run": label, "generated_text": response.generated_text,
                             "input_tokens": response.input_tokens, "output_tokens": response.output_tokens,
                             "finish_reason": response.finish_reason, "seconds": elapsed,
-                            "metadata": response.metadata})
+                            "generation_duration_seconds": elapsed, "metadata": response.metadata})
+    diagnostics.update({"status": "passed", "completed_at_epoch": time.time()})
+    _write(diagnostics_path, diagnostics)
     result = {"status": "passed", "backend": backend.configuration_metadata,
-              "model_load_seconds": load_seconds, "generations": generations,
+              "model_load_seconds": load_seconds, "model_load_duration_seconds": load_seconds,
+              "generations": generations,
               "replica": replica, "tensor_parallel": backend.execution_mode == "tensor_parallel"}
-    _write(report_dir / "smoke_test/smoke_test.json", result)
+    _write(smoke_result_path, result)
     return {**result, "_backend": backend}
 
 
@@ -415,6 +482,21 @@ def run(args):
                     _write(out / "evaluation/kashmir_toy_scam/failure.json", toy_failure)
                     log.exception("Kashmir toy scam evaluation failed")
             manifest["status"] = "completed" if code == 0 else "completed_with_trial_errors"
+    except KeyboardInterrupt:
+        code = 130
+        log.warning("Run interrupted during %s", phase)
+        failure = {"phase": phase, "error_type": "KeyboardInterrupt",
+                   "message": "Run interrupted by user", "traceback": traceback.format_exc()}
+        manifest.update({"status": "interrupted", "failure": failure})
+        if phase == "model load and smoke test":
+            manifest["smoke_test_status"] = "interrupted"
+        if args.mode in ("evaluation", "full") and manifest.get("portal_pilot_status") == "not_run":
+            manifest["portal_pilot_status"] = "blocked"
+        if args.mode in ("evaluation", "full") and manifest.get("kashmir_toy_scam_status") == "not_run":
+            manifest["kashmir_toy_scam_status"] = "blocked"
+            manifest["kashmir_toy_scam_failure"] = {"blocked_by_phase": phase,
+                                                     "reason": "Run interrupted before this evaluation started"}
+        _write(out / "failure.json", failure)
     except Exception as exc:
         code = 1
         log.exception("Run failed during %s", phase)

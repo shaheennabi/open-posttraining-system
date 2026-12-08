@@ -51,6 +51,38 @@ def _jax_modules(count=8, device_error=None):
     return jax, jnp, devices
 
 
+def _smoke_test_modules(tmp_path, *, interrupt_initialization=False, interrupt_generation=False):
+    events = []
+    jax = ModuleType("jax")
+    jax.effects_barrier = lambda: events.append("effects_barrier")
+
+    adapters = ModuleType("models.adapters")
+    class GenerationConfig:
+        def __init__(self, **kwargs): self.kwargs = kwargs
+    class ModelRequest:
+        def __init__(self, prompt, generation): self.prompt, self.generation = prompt, generation
+    adapters.GenerationConfig, adapters.ModelRequest = GenerationConfig, ModelRequest
+
+    class Backend:
+        configuration_metadata = {"backend": "test"}
+        execution_mode = "tensor_parallel"
+        def generate(self, _request):
+            events.append("generate")
+            if interrupt_generation: raise KeyboardInterrupt()
+            return SimpleNamespace(generated_text="hello", input_tokens=3, output_tokens=2,
+                                   finish_reason="stop", metadata={})
+
+    backend = Backend()
+    qwen_backend = ModuleType("models.qwen3_backend")
+    def load_shared_backend(**kwargs):
+        events.append("load_backend")
+        if interrupt_initialization: raise KeyboardInterrupt()
+        return backend
+    qwen_backend.load_shared_backend = load_shared_backend
+    modules = {"jax": jax, "models.adapters": adapters, "models.qwen3_backend": qwen_backend}
+    return modules, events, backend
+
+
 def test_cli_defaults_to_full_and_accepts_options(tmp_path):
     args = runner.parse_args([])
     assert args.mode == "full"
@@ -280,6 +312,84 @@ def test_skip_download_inspects_existing_checkpoint_before_accepting(tmp_path):
     assert report["dtype_counts"] == {"BF16": 1}
     assert model_module.inspect_checkpoint.called
     assert (tmp_path / "out/checkpoint/checkpoint_inspection.json").is_file()
+
+
+def test_smoke_test_logs_phases_barriers_and_records_durations_incrementally(tmp_path, caplog):
+    modules, events, backend = _smoke_test_modules(tmp_path)
+    with mock.patch.dict(sys.modules, modules):
+        result = runner.run_smoke_test(tmp_path, Path("model.json"), tmp_path / "output")
+    diagnostics = json.loads((tmp_path / "output/smoke_test/partial_diagnostics.json").read_text(encoding="utf-8"))
+    assert result["_backend"] is backend
+    assert diagnostics["status"] == "passed"
+    assert diagnostics["model_load_status"] == "passed"
+    assert diagnostics["model_load_duration_seconds"] >= 0
+    assert [item["status"] for item in diagnostics["generations"]] == ["passed", "passed"]
+    assert all(item["generation_duration_seconds"] >= 0 for item in diagnostics["generations"])
+    assert events == ["load_backend", "generate", "effects_barrier", "generate", "effects_barrier"]
+    assert "initializing Qwen3-4B backend" in caplog.text
+    assert "initialized in" in caplog.text
+    assert "starting first generation" in caplog.text and "first generation completed" in caplog.text
+    assert "starting second generation" in caplog.text and "second generation completed" in caplog.text
+
+
+def test_smoke_generation_interrupt_is_never_recorded_as_passed(tmp_path):
+    modules, events, _backend = _smoke_test_modules(tmp_path, interrupt_generation=True)
+    with mock.patch.dict(sys.modules, modules):
+        with pytest.raises(KeyboardInterrupt):
+            runner.run_smoke_test(tmp_path, Path("model.json"), tmp_path / "output")
+    diagnostics = json.loads((tmp_path / "output/smoke_test/partial_diagnostics.json").read_text(encoding="utf-8"))
+    smoke = json.loads((tmp_path / "output/smoke_test/smoke_test.json").read_text(encoding="utf-8"))
+    assert diagnostics["status"] == "interrupted"
+    assert diagnostics["interrupted_phase"] == "generation_first"
+    assert diagnostics["generations"][0]["status"] == "interrupted"
+    assert diagnostics["generations"][0]["generation_duration_seconds"] >= 0
+    assert smoke["status"] == "interrupted"
+    assert events == ["load_backend", "generate"]
+
+
+def test_smoke_backend_initialization_interrupt_preserves_partial_diagnostics(tmp_path):
+    modules, events, _backend = _smoke_test_modules(tmp_path, interrupt_initialization=True)
+    with mock.patch.dict(sys.modules, modules):
+        with pytest.raises(KeyboardInterrupt):
+            runner.run_smoke_test(tmp_path, Path("model.json"), tmp_path / "output")
+    diagnostics = json.loads((tmp_path / "output/smoke_test/partial_diagnostics.json").read_text(encoding="utf-8"))
+    smoke = json.loads((tmp_path / "output/smoke_test/smoke_test.json").read_text(encoding="utf-8"))
+    assert diagnostics["status"] == "interrupted"
+    assert diagnostics["interrupted_phase"] == "backend_initialization"
+    assert diagnostics["model_load_status"] == "interrupted"
+    assert diagnostics["model_load_duration_seconds"] >= 0
+    assert diagnostics["generations"] == []
+    assert smoke["status"] == "interrupted"
+    assert events == ["load_backend"]
+
+
+def test_runner_catches_smoke_interrupt_marks_manifest_and_packages_partial_diagnostics(tmp_path):
+    args = _args(tmp_path)
+    root = tmp_path / "repo"
+    root.mkdir()
+    out = args.output_dir.resolve()
+    def interrupt_smoke(_root, _config, report_dir):
+        runner._write(report_dir / "smoke_test/partial_diagnostics.json", {
+            "status": "interrupted", "interrupted_phase": "generation_first",
+            "generations": [{"run": "first", "status": "interrupted"}]})
+        raise KeyboardInterrupt()
+    with mock.patch.object(runner, "bootstrap_repository", return_value=(root, runner.DEFAULT_REPO_REF)), \
+            mock.patch.object(runner, "ensure_non_jax_dependencies", return_value={"before": {}, "after": {}}), \
+            mock.patch.object(runner, "validate_tpu", return_value={"mesh_shape": {"replica": 2, "model": 4}, "packages": {"jax": "x", "jaxlib": "x"}}), \
+            mock.patch.object(runner, "download_checkpoint", return_value={}), \
+            mock.patch.object(runner, "run_smoke_test", side_effect=interrupt_smoke), \
+            mock.patch.object(runner, "run_evaluation") as evaluation:
+        assert runner.run(args) == 130
+    evaluation.assert_not_called()
+    archive = out.parent / (out.name + ".zip")
+    with zipfile.ZipFile(archive) as zf:
+        manifest = json.loads(zf.read("qwen3_4b_evaluation_results/run_manifest.json"))
+        partial = json.loads(zf.read("qwen3_4b_evaluation_results/smoke_test/partial_diagnostics.json"))
+        assert manifest["status"] == "interrupted"
+        assert manifest["smoke_test_status"] == "interrupted"
+        assert manifest["portal_pilot_status"] == "blocked"
+        assert manifest["kashmir_toy_scam_status"] == "blocked"
+        assert partial["generations"][0]["status"] == "interrupted"
 
 
 def test_preflight_mode_packages_success_without_checkpoint_download(tmp_path):
