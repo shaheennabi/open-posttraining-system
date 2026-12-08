@@ -7,8 +7,13 @@ from jax.sharding import NamedSharding, PartitionSpec as P
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 from safetensors.numpy import save_file
+
+# When executed as a file, Python places tests/ rather than the checkout root
+# on sys.path. Ensure local distributed/ wins over unrelated site packages.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from distributed.tpu_mesh import create_inference_mesh, select_replica_mesh
 from models.qwen3_4b import Qwen3Config, load_qwen3_parameters, qwen3_forward

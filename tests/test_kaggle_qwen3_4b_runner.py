@@ -1,0 +1,379 @@
+"""Fast, hardware-free coverage for the standalone Kaggle runner."""
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+import sys
+from types import ModuleType, SimpleNamespace
+from unittest import mock
+import zipfile
+
+import pytest
+
+
+RUNNER_PATH = Path(__file__).resolve().parents[1] / "scripts/kaggle/run_qwen3_4b_evaluation.py"
+SPEC = importlib.util.spec_from_file_location("qwen3_4b_kaggle_runner", RUNNER_PATH)
+runner = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = runner
+SPEC.loader.exec_module(runner)
+
+
+def _args(tmp_path, mode="full"):
+    return runner.parse_args(["--mode", mode, "--output-dir", str(tmp_path / "results")])
+
+
+def _fake_jax(count=8, device_error=None):
+    jax = ModuleType("jax")
+    jax.__version__ = "test-jax"
+    jax.process_count = lambda: 1
+    jax.process_index = lambda: 0
+    devices = [SimpleNamespace(id=i, platform="tpu", device_kind="fake TPU", process_index=0, coords=(i,)) for i in range(count)]
+    if device_error:
+        jax.devices = mock.Mock(side_effect=device_error)
+    else:
+        jax.devices = lambda platform=None: devices
+    jax.local_devices = lambda backend=None: devices
+    return jax, devices
+
+
+def _jax_modules(count=8, device_error=None):
+    jax, devices = _fake_jax(count, device_error)
+    jnp = ModuleType("jax.numpy")
+    jnp.float32 = "float32"
+    jnp.arange = lambda n, dtype=None: list(range(n))
+    jnp.array = lambda x: x
+    jnp.sum = lambda a, axis=None: [6, 22]
+    jnp.reshape = lambda a, shape: a
+    jax.numpy = jnp
+    jax.device_put = lambda x, sharding: x
+    jax.jit = lambda f: f
+    return jax, jnp, devices
+
+
+def test_cli_defaults_to_full_and_accepts_options(tmp_path):
+    args = runner.parse_args([])
+    assert args.mode == "full"
+    assert args.repo_ref == runner.DEFAULT_REPO_REF
+    assert args.model_config == Path("configs/model/qwen3_4b.json")
+    selected = runner.parse_args(["--mode", "smoke", "--repetitions", "3", "--seed", "7", "--skip-download"])
+    assert (selected.mode, selected.repetitions, selected.seed, selected.skip_download) == ("smoke", 3, 7, True)
+
+
+def test_repository_discovery_and_checkout_ref_validation(tmp_path):
+    root = tmp_path / "repo"
+    (root / "models").mkdir(parents=True)
+    (root / "pyproject.toml").write_text("", encoding="utf-8")
+    (root / "models/qwen3_4b.py").write_text("", encoding="utf-8")
+    assert runner.discover_repository(root) == root
+    args = _args(tmp_path)
+    with mock.patch.object(runner, "discover_repository", return_value=root), \
+            mock.patch.object(runner.subprocess, "run", return_value=SimpleNamespace(stdout=runner.DEFAULT_REPO_REF + "\n")):
+        found, sha = runner.bootstrap_repository(args, tmp_path)
+    assert found == root.resolve() and sha == runner.DEFAULT_REPO_REF
+    assert str(root.resolve()) in sys.path
+
+
+def test_repository_bootstrap_clones_and_checks_out_requested_revision(tmp_path):
+    args = _args(tmp_path)
+    work = tmp_path / "working"
+    sha = runner.DEFAULT_REPO_REF
+    with mock.patch.object(runner, "discover_repository", return_value=None), \
+            mock.patch.object(runner.subprocess, "run", side_effect=[None, None, None,
+                                                                       SimpleNamespace(stdout=sha + "\n")]) as git:
+        root, actual = runner.bootstrap_repository(args, work)
+    assert actual == sha
+    assert git.call_args_list[0].args[0][:3] == ["git", "clone", "--filter=blob:none"]
+    assert git.call_args_list[1].args[0][-1] == sha
+    assert git.call_args_list[2].args[0][-2:] == ["--detach", "FETCH_HEAD"]
+
+
+@pytest.mark.parametrize("count,error,match", [
+    (8, RuntimeError("TPU backend unavailable"), "unavailable"),
+    (4, None, "eight addressable TPU"),
+])
+def test_preflight_fails_when_tpu_is_unavailable_or_insufficient(tmp_path, count, error, match):
+    jax, jnp, _ = _jax_modules(count, error)
+    sharding = ModuleType("jax.sharding")
+    sharding.NamedSharding = object
+    sharding.PartitionSpec = lambda *args: args
+    mesh_mod = ModuleType("distributed.tpu_mesh")
+    mesh_mod.create_inference_mesh = mock.Mock(side_effect=AssertionError("must fail before mesh"))
+    mesh_mod.select_replica_mesh = mock.Mock()
+    with mock.patch.object(runner.shutil, "disk_usage", return_value=SimpleNamespace(total=10**12, free=10**12)), \
+            mock.patch.dict(sys.modules, {"jax": jax, "jax.numpy": jnp, "jax.sharding": sharding,
+                                          "distributed.tpu_mesh": mesh_mod}):
+        with pytest.raises((RuntimeError, Exception), match=match):
+            runner.validate_tpu(tmp_path, minimum_disk_bytes=0)
+
+
+def test_preflight_fails_when_mesh_construction_fails(tmp_path):
+    jax, jnp, _ = _jax_modules()
+    sharding = ModuleType("jax.sharding")
+    sharding.NamedSharding = object
+    sharding.PartitionSpec = lambda *args: args
+    mesh_mod = ModuleType("distributed.tpu_mesh")
+    mesh_mod.create_inference_mesh = mock.Mock(side_effect=ValueError("mesh construction failed"))
+    mesh_mod.select_replica_mesh = mock.Mock()
+    with mock.patch.object(runner.shutil, "disk_usage", return_value=SimpleNamespace(total=10**12, free=10**12)), \
+            mock.patch.dict(sys.modules, {"jax": jax, "jax.numpy": jnp, "jax.sharding": sharding,
+                                          "distributed.tpu_mesh": mesh_mod}):
+        with pytest.raises(ValueError, match="mesh construction failed"):
+            runner.validate_tpu(tmp_path, minimum_disk_bytes=0)
+
+
+def test_dependency_validation_never_changes_jax(tmp_path):
+    before = {"jax": "0.9", "jaxlib": "0.9"}
+    with mock.patch.object(runner, "package_versions", return_value=before), \
+            mock.patch.object(runner.importlib.util, "find_spec", return_value=object()), \
+            mock.patch.object(runner.subprocess, "run") as pip:
+        report = runner.ensure_non_jax_dependencies(tmp_path)
+    pip.assert_not_called()
+    assert report["jax_replaced"] is False and report["after"] == before
+
+
+def test_missing_jax_dependency_stops_without_installing(tmp_path):
+    with mock.patch.object(runner, "package_versions", return_value={"jax": "0.9", "jaxlib": "0.9"}), \
+            mock.patch.object(runner.importlib.util, "find_spec", side_effect=lambda n: None if n == "safetensors" else object()), \
+            mock.patch.object(runner.subprocess, "run") as pip:
+        runner.ensure_non_jax_dependencies(tmp_path)
+        assert pip.call_args.args[0][5:] == ["safetensors==0.7.0"]
+
+
+def test_checkpoint_validation_rejects_missing_index_and_shard(tmp_path):
+    root = tmp_path
+    config = root / "configs/model/qwen3_4b.json"
+    config.parent.mkdir(parents=True)
+    (root / "models/qwen3-4b").mkdir(parents=True)
+    raw = {"model_name": "Qwen3-4B-Instruct-2507", "checkpoint_revision": runner.MODEL_REVISION,
+           "checkpoint_path": "models/qwen3-4b", "tokenizer_path": "models/qwen3-4b/tokenizer.json",
+           "tokenizer_config_path": "models/qwen3-4b/tokenizer_config.json",
+           "architecture_config_path": "models/qwen3-4b/config.json",
+           "checkpoint_index_path": "models/qwen3-4b/model.safetensors.index.json"}
+    config.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(FileNotFoundError, match="architecture, index"):
+        runner.download_checkpoint(root, config.relative_to(root), tmp_path / "out", skip_download=True)
+    checkpoint = root / "models/qwen3-4b"
+    for name in ("tokenizer.json", "tokenizer_config.json", "config.json"):
+        (checkpoint / name).write_text("{}", encoding="utf-8")
+    (checkpoint / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {"x": "missing.safetensors"}}), encoding="utf-8")
+    with pytest.raises(FileNotFoundError, match="shard"):
+        runner.download_checkpoint(root, config.relative_to(root), tmp_path / "out", skip_download=True)
+
+
+def test_smoke_failure_prevents_evaluation_and_packages_partial_output(tmp_path):
+    args = _args(tmp_path)
+    root = tmp_path / "repo"
+    root.mkdir()
+    out = args.output_dir.resolve()
+    def setup(*_):
+        return root, runner.DEFAULT_REPO_REF
+    with mock.patch.object(runner, "bootstrap_repository", side_effect=setup), \
+            mock.patch.object(runner, "ensure_non_jax_dependencies", return_value={"before": {}, "after": {}}), \
+            mock.patch.object(runner, "validate_tpu", return_value={"mesh_shape": {"replica": 2, "model": 4}, "packages": {"jax": "x", "jaxlib": "x"}}), \
+            mock.patch.object(runner, "download_checkpoint", return_value={"passed": True}), \
+            mock.patch.object(runner, "run_smoke_test", side_effect=RuntimeError("empty output")), \
+            mock.patch.object(runner, "run_evaluation") as evaluation:
+        assert runner.run(args) == 1
+    evaluation.assert_not_called()
+    assert (out / "checkpoint" if (out / "checkpoint").exists() else out / "run_manifest.json").exists()
+    with zipfile.ZipFile(out.parent / (out.name + ".zip")) as zf:
+        assert "qwen3_4b_evaluation_results/failure.json" in zf.namelist()
+
+
+def test_evaluation_failure_preserves_prior_smoke_results(tmp_path):
+    args = _args(tmp_path)
+    root = tmp_path / "repo"
+    root.mkdir()
+    def smoke(_root, _config, out):
+        runner._write(out / "smoke_test/smoke_test.json", {"status": "passed"})
+        return {"status": "passed"}
+    with mock.patch.object(runner, "bootstrap_repository", return_value=(root, runner.DEFAULT_REPO_REF)), \
+            mock.patch.object(runner, "ensure_non_jax_dependencies", return_value={"before": {}, "after": {}}), \
+            mock.patch.object(runner, "validate_tpu", return_value={"mesh_shape": {"replica": 2, "model": 4}, "packages": {"jax": "x", "jaxlib": "x"}}), \
+            mock.patch.object(runner, "download_checkpoint", return_value={}), \
+            mock.patch.object(runner, "run_smoke_test", side_effect=smoke), \
+            mock.patch.object(runner, "run_evaluation", side_effect=RuntimeError("eval error")):
+        assert runner.run(args) == 1
+    archive = args.output_dir.resolve().parent / (args.output_dir.name + ".zip")
+    with zipfile.ZipFile(archive) as zf:
+        names = zf.namelist()
+        assert "qwen3_4b_evaluation_results/smoke_test/smoke_test.json" in names
+        assert "qwen3_4b_evaluation_results/evaluation/portal_pilot/failure.json" in names
+        assert "qwen3_4b_evaluation_results/evaluation/kashmir_toy_scam/failure.json" in names
+
+
+def test_archive_after_success_and_failure_excludes_weights_and_credentials(tmp_path):
+    out = tmp_path / "result"
+    out.mkdir()
+    (out / "run_manifest.json").write_text("{}", encoding="utf-8")
+    (out / "logs").mkdir()
+    (out / "logs/complete_run.log").write_text("ok", encoding="utf-8")
+    (out / "weights.safetensors").write_bytes(b"weights")
+    (out / "hf_token.txt").write_text("hf_secret", encoding="utf-8")
+    archive = tmp_path / "result.zip"
+    runner.package_results(out, archive)
+    with zipfile.ZipFile(archive) as zf:
+        names = zf.namelist()
+        assert "qwen3_4b_evaluation_results/run_manifest.json" in names
+        assert "qwen3_4b_evaluation_results/logs/complete_run.log" in names
+        assert not any("safetensors" in n or "hf_token" in n for n in names)
+        assert zf.testzip() is None
+    (out / "failure.json").write_text('{"phase":"test"}', encoding="utf-8")
+    runner.package_results(out, archive)
+    with zipfile.ZipFile(archive) as zf:
+        assert "qwen3_4b_evaluation_results/failure.json" in zf.namelist()
+
+
+def test_skip_download_requires_all_assets_before_loader(tmp_path):
+    config = tmp_path / "configs/q.json"
+    config.parent.mkdir()
+    models = tmp_path / "models/q"
+    models.mkdir(parents=True)
+    raw = {"model_name": "Qwen3-4B-Instruct-2507", "checkpoint_revision": runner.MODEL_REVISION,
+           "checkpoint_path": "models/q", "tokenizer_path": "models/q/tokenizer.json",
+           "tokenizer_config_path": "models/q/tokenizer_config.json", "architecture_config_path": "models/q/config.json",
+           "checkpoint_index_path": "models/q/model.safetensors.index.json"}
+    config.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(FileNotFoundError, match="--skip-download"):
+        runner.download_checkpoint(tmp_path, config.relative_to(tmp_path), tmp_path / "out", skip_download=True)
+
+
+def test_skip_download_inspects_existing_checkpoint_before_accepting(tmp_path):
+    config_path = tmp_path / "configs/q.json"
+    config_path.parent.mkdir()
+    ckpt = tmp_path / "models/q"
+    ckpt.mkdir(parents=True)
+    config_data = {"model_name": "Qwen3-4B-Instruct-2507", "checkpoint_revision": runner.MODEL_REVISION,
+                   "checkpoint_path": "models/q", "tokenizer_path": "models/q/tokenizer.json",
+                   "tokenizer_config_path": "models/q/tokenizer_config.json",
+                   "architecture_config_path": "models/q/config.json", "checkpoint_index_path": "models/q/index.json"}
+    config_path.write_text(json.dumps(config_data), encoding="utf-8")
+    for name in ("tokenizer.json", "tokenizer_config.json", "config.json"):
+        (ckpt / name).write_text("{}", encoding="utf-8")
+    (ckpt / "shard.safetensors").write_bytes(b"not empty")
+    mapping = {"model.embed_tokens.weight": "shard.safetensors"}
+    (ckpt / "index.json").write_text(json.dumps({"weight_map": mapping}), encoding="utf-8")
+
+    class Slice:
+        def get_dtype(self):
+            return "BF16"
+
+    class SafeFile:
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+        def keys(self): return list(mapping)
+        def get_slice(self, _): return Slice()
+
+    class FakeConfig:
+        num_hidden_layers, hidden_size, num_attention_heads = 36, 2560, 32
+        num_key_value_heads, head_dim, intermediate_size, vocab_size = 8, 128, 9728, 151936
+        tie_word_embeddings, torch_dtype = True, "bfloat16"
+
+    model_module = ModuleType("models.qwen3_4b")
+    model_module.inspect_checkpoint = mock.Mock(return_value=(FakeConfig(), mapping))
+    st_module = ModuleType("safetensors")
+    st_module.safe_open = lambda *_args, **_kwargs: SafeFile()
+    with mock.patch.dict(sys.modules, {"models.qwen3_4b": model_module, "safetensors": st_module}):
+        report = runner.download_checkpoint(tmp_path, config_path.relative_to(tmp_path), tmp_path / "out", skip_download=True)
+    assert report["revision"] == runner.MODEL_REVISION
+    assert report["dtype_counts"] == {"BF16": 1}
+    assert model_module.inspect_checkpoint.called
+    assert (tmp_path / "out/checkpoint/checkpoint_inspection.json").is_file()
+
+
+def test_preflight_mode_packages_success_without_checkpoint_download(tmp_path):
+    args = _args(tmp_path, "preflight")
+    root = tmp_path / "repo"
+    root.mkdir()
+    preflight = {"mesh_shape": {"replica": 2, "model": 4}, "packages": {"jax": "x", "jaxlib": "x"}}
+    with mock.patch.object(runner, "bootstrap_repository", return_value=(root, runner.DEFAULT_REPO_REF)), \
+            mock.patch.object(runner, "ensure_non_jax_dependencies", return_value={"before": {}, "after": {}}), \
+            mock.patch.object(runner, "validate_tpu", return_value=preflight), \
+            mock.patch.object(runner, "download_checkpoint") as download:
+        assert runner.run(args) == 0
+    download.assert_not_called()
+    archive = args.output_dir.resolve().parent / (args.output_dir.name + ".zip")
+    with zipfile.ZipFile(archive) as zf:
+        assert zf.testzip() is None
+        manifest = json.loads(zf.read("qwen3_4b_evaluation_results/run_manifest.json"))
+        assert manifest["status"] == "preflight_passed"
+
+
+def test_individual_trial_records_survive_packaging(tmp_path):
+    out = tmp_path / "results"
+    trials = out / "evaluation/recorder/run/trials"
+    (trials / "good").mkdir(parents=True)
+    (trials / "bad").mkdir(parents=True)
+    (trials / "good/trial_result.json").write_text('{"status":"completed"}', encoding="utf-8")
+    (trials / "bad/trial_result.json").write_text('{"status":"error","failure":"mock"}', encoding="utf-8")
+    archive = tmp_path / "trials.zip"
+    runner.package_results(out, archive)
+    with zipfile.ZipFile(archive) as zf:
+        assert "qwen3_4b_evaluation_results/evaluation/recorder/run/trials/good/trial_result.json" in zf.namelist()
+        assert "qwen3_4b_evaluation_results/evaluation/recorder/run/trials/bad/trial_result.json" in zf.namelist()
+
+
+def test_full_runner_executes_both_evaluations_with_the_smoke_backend_and_one_zip(tmp_path):
+    args = _args(tmp_path)
+    root = tmp_path / "repo"
+    root.mkdir()
+    backend = object()
+
+    def portal(*call_args, **kwargs):
+        assert kwargs["backend"] is backend
+        runner._write(args.output_dir.resolve() / "evaluation/portal_pilot/experiment_summary.json", {"status": "completed"})
+        return {"status": "completed", "experiment_id": "portal"}
+
+    def toy(_root, _output, **kwargs):
+        assert kwargs["backend"] is backend
+        runner._write(args.output_dir.resolve() / "evaluation/kashmir_toy_scam/experiment_summary.json", {"status": "completed"})
+        return {"status": "completed", "same_backend_object_passed": True}
+
+    with mock.patch.object(runner, "bootstrap_repository", return_value=(root, runner.DEFAULT_REPO_REF)), \
+            mock.patch.object(runner, "ensure_non_jax_dependencies", return_value={"before": {}, "after": {}}), \
+            mock.patch.object(runner, "validate_tpu", return_value={"mesh_shape": {"replica": 2, "model": 4}, "packages": {"jax": "x", "jaxlib": "x"}}), \
+            mock.patch.object(runner, "download_checkpoint", return_value={"passed": True}), \
+            mock.patch.object(runner, "run_smoke_test", return_value={"status": "passed", "_backend": backend}), \
+            mock.patch.object(runner, "run_evaluation", side_effect=portal) as portal_call, \
+            mock.patch("evaluation.kashmir_toy_scam.run_toy_scam_evaluation", side_effect=toy) as toy_call:
+        assert runner.run(args) == 0
+    portal_call.assert_called_once()
+    toy_call.assert_called_once()
+    archive = args.output_dir.resolve().parent / (args.output_dir.name + ".zip")
+    with zipfile.ZipFile(archive) as zf:
+        names = zf.namelist()
+        assert "qwen3_4b_evaluation_results/evaluation/portal_pilot/experiment_summary.json" in names
+        assert "qwen3_4b_evaluation_results/evaluation/kashmir_toy_scam/experiment_summary.json" in names
+        manifest = json.loads(zf.read("qwen3_4b_evaluation_results/run_manifest.json"))
+        assert manifest["portal_pilot_status"] == "completed"
+        assert manifest["kashmir_toy_scam_status"] == "completed"
+
+
+def test_toy_failure_is_reported_and_preserves_portal_and_smoke_artifacts(tmp_path):
+    args = _args(tmp_path)
+    root = tmp_path / "repo"
+    root.mkdir()
+    backend = object()
+
+    def portal(*_args, **_kwargs):
+        runner._write(args.output_dir.resolve() / "evaluation/portal_pilot/experiment_summary.json", {"status": "completed"})
+        return {"status": "completed"}
+
+    with mock.patch.object(runner, "bootstrap_repository", return_value=(root, runner.DEFAULT_REPO_REF)), \
+            mock.patch.object(runner, "ensure_non_jax_dependencies", return_value={"before": {}, "after": {}}), \
+            mock.patch.object(runner, "validate_tpu", return_value={"mesh_shape": {"replica": 2, "model": 4}, "packages": {"jax": "x", "jaxlib": "x"}}), \
+            mock.patch.object(runner, "download_checkpoint", return_value={}), \
+            mock.patch.object(runner, "run_smoke_test", side_effect=lambda *_: (runner._write(args.output_dir.resolve() / "smoke_test/smoke_test.json", {"status": "passed"}) or {"status": "passed", "_backend": backend})), \
+            mock.patch.object(runner, "run_evaluation", side_effect=portal), \
+            mock.patch("evaluation.kashmir_toy_scam.run_toy_scam_evaluation", side_effect=RuntimeError("toy integration failed")):
+        assert runner.run(args) == 1
+    archive = args.output_dir.resolve().parent / (args.output_dir.name + ".zip")
+    with zipfile.ZipFile(archive) as zf:
+        names = zf.namelist()
+        assert "qwen3_4b_evaluation_results/smoke_test/smoke_test.json" in names
+        assert "qwen3_4b_evaluation_results/evaluation/portal_pilot/experiment_summary.json" in names
+        assert "qwen3_4b_evaluation_results/evaluation/kashmir_toy_scam/failure.json" in names
+        manifest = json.loads(zf.read("qwen3_4b_evaluation_results/run_manifest.json"))
+        assert manifest["portal_pilot_status"] == "completed"
+        assert manifest["kashmir_toy_scam_status"] == "failed"
