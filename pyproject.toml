@@ -33,4 +33,4 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["logger*", "test*", "models*", "core*", "agents*", "tools*", "environments*", "evaluation*"]
+include = ["logger*", "test*", "models*", "core*", "agents*", "tools*", "environments*", "evaluation*", "distributed*"]

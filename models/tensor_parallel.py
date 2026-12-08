@@ -1,0 +1,214 @@
+"""Four-way Qwen3 tensor parallel kernels with explicit JAX shardings."""
+
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+from jax.sharding import NamedSharding, PartitionSpec as P
+
+from .qwen3_4b import apply_rope, rms_norm
+
+
+def shardings(mesh):
+    """Actual global-array layouts for the inference path."""
+    return {
+        "tokens": NamedSharding(mesh, P("replica", None)),
+        "hidden": NamedSharding(mesh, P("replica", None, None)),
+        "qkv_weight": NamedSharding(mesh, P("model", None)),
+        "row_weight": NamedSharding(mesh, P(None, "model")),
+        "heads": NamedSharding(mesh, P("replica", None, "model", None)),
+        "kv_cache": NamedSharding(mesh, P(None, "replica", None, "model", None)),
+        "vocab_weight": NamedSharding(mesh, P("model", None)),
+        "vocab_logits": NamedSharding(mesh, P("replica", None, "model")),
+        "norm": NamedSharding(mesh, P()),
+    }
+
+
+def make_vocab_embedding(mesh, *, vocab_size: int, hidden_size: int, shard_count: int = 4):
+    """Vocabulary-parallel tied embedding: local lookup + model-axis psum."""
+    if int(mesh.shape["model"]) != shard_count:
+        raise ValueError("shard_count must equal the mesh model-axis size")
+    if vocab_size % shard_count:
+        raise ValueError("vocab_size must divide evenly over model shards")
+    local_vocab = vocab_size // shard_count
+
+    def local(ids, weight):
+        start = jax.lax.axis_index("model") * local_vocab
+        belongs = (ids >= start) & (ids < start + local_vocab)
+        indices = jnp.clip(ids - start, 0, local_vocab - 1)
+        values = weight[indices]
+        return jax.lax.psum(jnp.where(belongs[..., None], values, 0), "model")
+
+    return jax.shard_map(local, mesh=mesh, in_specs=(P("replica", None), P("model", None)),
+                         out_specs=P("replica", None, None), check_vma=False)
+
+
+def make_vocab_logits(mesh, *, vocab_size: int, shard_count: int = 4):
+    """Return local tied-head logits; generation gathers only the selected token."""
+    if int(mesh.shape["model"]) != shard_count:
+        raise ValueError("shard_count must equal the mesh model-axis size")
+    if vocab_size % shard_count:
+        raise ValueError("vocab_size must divide evenly over model shards")
+    def local(hidden, embedding):
+        return hidden.astype(jnp.float32) @ embedding.astype(jnp.float32).T
+    return jax.shard_map(local, mesh=mesh, in_specs=(P("replica", None, None), P("model", None)),
+                         out_specs=P("replica", None, "model"), check_vma=False)
+
+
+def make_greedy_vocab_argmax(mesh, *, vocab_size: int, shard_count: int = 4):
+    """All-reduce only max-score and token ID; avoids gathering full logits."""
+    if int(mesh.shape["model"]) != shard_count:
+        raise ValueError("shard_count must equal the mesh model-axis size")
+    if vocab_size % shard_count:
+        raise ValueError("vocab_size must divide evenly over model shards")
+    local_vocab = vocab_size // shard_count
+    def local(logits):
+        local_id = jnp.argmax(logits, axis=-1)
+        local_score = jnp.max(logits, axis=-1)
+        global_score = jax.lax.pmax(local_score, "model")
+        shard = jax.lax.axis_index("model")
+        candidate = jnp.where(local_score == global_score, shard * local_vocab + local_id, vocab_size)
+        return jax.lax.pmin(candidate, "model")
+    return jax.shard_map(local, mesh=mesh, in_specs=P("replica", "model"),
+                         out_specs=P("replica"), check_vma=False)
+
+
+def make_column_parallel_linear(mesh):
+    """Column-parallel checkpoint weight [out,in] -> sharded output features."""
+    def local(x, weight):
+        return x @ weight.T
+    return jax.shard_map(local, mesh=mesh,
+                         in_specs=(P("replica", None, None), P("model", None)),
+                         out_specs=P("replica", None, "model"), check_vma=False)
+
+
+def make_row_parallel_linear(mesh):
+    """Row-parallel checkpoint weight [out,in] -> model-axis sum."""
+    def local(x, weight):
+        return jax.lax.psum(x @ weight.T, "model")
+    return jax.shard_map(local, mesh=mesh,
+                         in_specs=(P("replica", None, "model"), P(None, "model")),
+                         out_specs=P("replica", None, None), check_vma=False)
+
+
+def linear_partition_specs():
+    """Checkpoint [out,in] orientation: column shards then row shards."""
+    return {"q_proj": P("model", None), "k_proj": P("model", None),
+            "v_proj": P("model", None), "gate_proj": P("model", None),
+            "up_proj": P("model", None), "o_proj": P(None, "model"),
+            "down_proj": P(None, "model"), "embed_tokens": P("model", None),
+            "q_norm": P(), "k_norm": P(), "layer_norms": P()}
+
+
+def make_transformer_block(mesh):
+    """One local-head GQA block; O/down outputs use model-axis psum reductions."""
+    def local(x, p, key_cache, value_cache, position, rope_theta, eps):
+        b, t, _ = x.shape
+        h = rms_norm(x, p["input_layernorm"], eps)
+        q = (h @ p["q_proj"].T).reshape(b, t, -1, p["q_norm"].shape[0])
+        k = (h @ p["k_proj"].T).reshape(b, t, -1, p["k_norm"].shape[0])
+        v = (h @ p["v_proj"].T).reshape(b, t, -1, p["k_norm"].shape[0])
+        q = rms_norm(q, p["q_norm"], eps)
+        k = rms_norm(k, p["k_norm"], eps)
+        pos = position + jnp.arange(t)
+        q, k = apply_rope(q, pos, rope_theta), apply_rope(k, pos, rope_theta)
+        key_cache = jax.lax.dynamic_update_slice(key_cache, k.astype(key_cache.dtype), (0, position, 0, 0))
+        value_cache = jax.lax.dynamic_update_slice(value_cache, v.astype(value_cache.dtype), (0, position, 0, 0))
+        qh, kvh, d = q.shape[2], key_cache.shape[2], q.shape[3]
+        group = qh // kvh
+        q = q.reshape(b, t, kvh, group, d).transpose(0, 2, 3, 1, 4)
+        keys = key_cache.transpose(0, 2, 3, 1)[:, :, None]
+        values = value_cache.transpose(0, 2, 1, 3)[:, :, None]
+        scores = jnp.matmul(q, keys.astype(q.dtype), preferred_element_type=jnp.float32) / jnp.sqrt(jnp.float32(d))
+        mask = jnp.arange(key_cache.shape[1])[None, :] <= (position + jnp.arange(t))[:, None]
+        probs = jax.nn.softmax(jnp.where(mask[None, None, None], scores, -jnp.inf), axis=-1).astype(values.dtype)
+        a = jnp.matmul(probs, values).transpose(0, 3, 1, 2, 4).reshape(b, t, -1)
+        a = jax.lax.psum(a @ p["o_proj"].T, "model")
+        residual = x + a.astype(x.dtype)
+        h = rms_norm(residual, p["post_attention_layernorm"], eps)
+        gate, up = h @ p["gate_proj"].T, h @ p["up_proj"].T
+        down = jax.lax.psum((jax.nn.silu(gate) * up) @ p["down_proj"].T, "model")
+        return residual + down.astype(x.dtype), key_cache, value_cache
+
+    specs = {"input_layernorm": P(), "q_proj": P("model", None),
+             "k_proj": P("model", None), "v_proj": P("model", None),
+             "q_norm": P(), "k_norm": P(), "o_proj": P(None, "model"),
+             "post_attention_layernorm": P(), "gate_proj": P("model", None),
+             "up_proj": P("model", None), "down_proj": P(None, "model")}
+    return jax.shard_map(local, mesh=mesh,
+                         in_specs=(P("replica", None, None), specs,
+                                   P("replica", None, "model", None),
+                                   P("replica", None, "model", None), P(), P(), P()),
+                         out_specs=(P("replica", None, None),
+                                    P("replica", None, "model", None),
+                                    P("replica", None, "model", None)), check_vma=False)
+
+
+class TensorParallelQwen3:
+    """Inference runner bound to one model-parallel row of the logical 2x4 mesh."""
+    def __init__(self, config, params, mesh, *, cache_capacity: int):
+        from jax.sharding import NamedSharding
+        model_degree = int(mesh.shape["model"])
+        if model_degree != 4:
+            raise ValueError(f"Qwen3 tensor parallelism requires model degree 4, got {model_degree}")
+        if config.num_attention_heads % config.num_key_value_heads:
+            raise ValueError("query head count must be divisible by KV head count")
+        for name, size in (("vocab_size", config.vocab_size),
+                           ("num_attention_heads", config.num_attention_heads),
+                           ("num_key_value_heads", config.num_key_value_heads),
+                           ("intermediate_size", config.intermediate_size)):
+            if size % model_degree:
+                raise ValueError(f"{name}={size} must divide evenly across {model_degree} model chips")
+        self.config, self.params, self.mesh = config, params, mesh
+        self.cache_capacity = cache_capacity
+        self._embedding = make_vocab_embedding(mesh, vocab_size=config.vocab_size,
+                                               hidden_size=config.hidden_size)
+        self._logits = make_vocab_logits(mesh, vocab_size=config.vocab_size)
+        self._argmax = make_greedy_vocab_argmax(mesh, vocab_size=config.vocab_size)
+        self._block = make_transformer_block(mesh)
+        self._hidden_sharding = NamedSharding(mesh, P("replica", None, None))
+        self._cache_sharding = NamedSharding(mesh, P(None, "replica", None, "model", None))
+        self._tokens_sharding = NamedSharding(mesh, P("replica", None))
+        self._logits_sharding = NamedSharding(mesh, P("replica", None, "model"))
+        self.replica_count = int(mesh.shape["replica"])
+        self.key_cache = jax.device_put(jnp.zeros((config.num_hidden_layers, self.replica_count, cache_capacity,
+                                                   config.num_key_value_heads, config.head_dim), jnp.bfloat16),
+                                        self._cache_sharding)
+        self.value_cache = jnp.zeros_like(self.key_cache)
+        self.position = 0
+
+    def reset(self):
+        self.key_cache = jnp.zeros_like(self.key_cache)
+        self.value_cache = jnp.zeros_like(self.value_cache)
+        self.position = 0
+
+    def release(self):
+        del self.key_cache, self.value_cache
+
+    def forward(self, token_ids):
+        token_ids = jax.device_put(jnp.asarray(token_ids, dtype=jnp.int32), self._tokens_sharding)
+        if token_ids.shape[0] != self.replica_count:
+            raise ValueError("token batch must match the selected logical replica mesh")
+        if self.position + token_ids.shape[1] > self.cache_capacity:
+            raise ValueError("distributed KV cache capacity exceeded")
+        x = self._embedding(token_ids, self.params["embed_tokens"])
+        next_keys, next_values = [], []
+        for i in range(self.config.num_hidden_layers):
+            p = {name: value[i] for name, value in self.params["layers"].items()}
+            x, key, value = self._block(x, p, self.key_cache[i], self.value_cache[i],
+                                        jnp.asarray(self.position, jnp.int32),
+                                        jnp.asarray(self.config.rope_theta, jnp.float32),
+                                        jnp.asarray(self.config.rms_norm_eps, jnp.float32))
+            next_keys.append(key)
+            next_values.append(value)
+        x = rms_norm(x, self.params["final_norm"], self.config.rms_norm_eps)
+        logits = self._logits(x, self.params["embed_tokens"])
+        self.key_cache = jax.device_put(jnp.stack(next_keys), self._cache_sharding)
+        self.value_cache = jax.device_put(jnp.stack(next_values), self._cache_sharding)
+        self.position += token_ids.shape[1]
+        return logits
+
+    def greedy_next(self, logits):
+        local = logits[:, -1, :]
+        return self._argmax(local)
+

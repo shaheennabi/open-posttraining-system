@@ -9,6 +9,7 @@ flowchart LR
   Runtime[AgentRuntime] --> Request[ModelRequest: prompt and options]
   Request --> Interface[ModelBackend.generate]
   Interface --> Qwen[Qwen3Backend]
+  Interface --> Qwen4[Qwen3-4B backend (explicit config)]
   Qwen --> Device[resolve_device selects one JAX device]
   Qwen --> Tokenizer[Qwen3Tokenizer]
   Qwen --> Weights[load_model and local safetensors]
@@ -61,6 +62,7 @@ This requires JAX and the local weights/tokenizer/config assets. device_backend 
 | backend.generate(request) | ModelRequest | ModelResponse: generated_text, input/output token counts, finish_reason, scalar metadata. |
 | Qwen3Backend.from_config(config_path=..., device_backend="auto") | JSON path plus device selection | Loads one Qwen3 0.6B backend. Missing assets raise FileNotFoundError; invalid or unsupported architecture config raises ValueError. |
 | load_shared_backend(device_backend="auto") | Optional selected backend | Process-wide backend reused by later callers. Conflicting explicit device selection raises ValueError. |
+| load_shared_backend(device_backend="auto", config_path="configs/model/qwen3_4b.json", replica=0) | Explicit Qwen3-4B config | Loads the separate Instruct-2507 backend; the default config continues to select Qwen3-0.6B. See [Qwen3-4B setup](qwen3-4b/README.md). |
 | resolve_device(backend="auto") | auto, gpu, tpu, or cpu | DeviceSelection for the chosen JAX device; unavailable explicit target raises ValueError. |
 | place_parameter_tree(params, device) | JAX parameter pytree and target device | Same structure placed through jax.device_put. |
 | load_model(model_path, rope_theta=1_000_000, device=None) | Safetensors path, RoPE theta, optional JAX device | Forward callable; auto-selects a device if omitted. |

@@ -198,11 +198,20 @@ def load_shared_backend(
     device_backend: str = "auto",
     *,
     config_path: str | Path = DEFAULT_BACKEND_CONFIG,
+    replica: int = 0,
 ) -> ModelBackend:
     """Load one shared Qwen backend, rejecting attempts to switch its device."""
     global _shared_backend
+    requested_config = Path(config_path).resolve()
+    if requested_config != DEFAULT_BACKEND_CONFIG.resolve():
+        try:
+            with requested_config.open("r", encoding="utf-8") as source:
+                requested_model_name = json.load(source).get("model_name")
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"cannot read model backend configuration {requested_config}: {exc}") from exc
+        if requested_model_name == "Qwen3-4B-Instruct-2507":
+            return _load_shared_qwen3_4b(device_backend, requested_config, replica)
     with _shared_lock:
-        requested_config = Path(config_path).resolve()
         if _shared_backend is not None:
             if device_backend != "auto":
                 requested = resolve_device(device_backend)
@@ -221,3 +230,28 @@ def load_shared_backend(
             requested_config, device_backend=device_backend
         )
         return _shared_backend
+
+
+_shared_qwen3_4b: dict[tuple[Path, int], ModelBackend] = {}
+
+
+def _load_shared_qwen3_4b(device_backend: str, config_path: Path, replica: int) -> ModelBackend:
+    """Route an explicitly selected 4B config through the same backend entry point."""
+    if replica not in (0, 1):
+        raise ValueError("replica must be 0 or 1")
+    key = (config_path, replica)
+    with _shared_lock:
+        if key not in _shared_qwen3_4b:
+            from models.qwen3_4b_backend import Qwen3_4BBackend
+            _shared_qwen3_4b[key] = Qwen3_4BBackend.from_config(
+                config_path, device_backend=device_backend, replica=replica)
+        elif device_backend != "auto":
+            backend = _shared_qwen3_4b[key]
+            if backend.tensor_parallel is not None:
+                if device_backend != backend.selection.platform:
+                    raise ValueError(f"the shared Qwen3-4B backend is already loaded on {backend.selection.platform}")
+            else:
+                from models.device import resolve_device
+                if backend.selection.device != resolve_device(device_backend).device:
+                    raise ValueError("the shared Qwen3-4B backend is already loaded on another device")
+        return _shared_qwen3_4b[key]
