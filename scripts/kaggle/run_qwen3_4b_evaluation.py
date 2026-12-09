@@ -197,11 +197,65 @@ def _nvidia_smi_report():
             "stderr": result.stderr.strip() or None}
 
 
-def validate_gpu(report_dir, minimum_disk_bytes=MIN_DISK_BYTES, *, root=None, config_path=None):
-    """Validate exactly two local JAX GPUs, a 1x2 mesh, and a model-axis collective."""
+def validate_model_axis_collective(mesh):
+    """Verify distinct model-shard inputs are summed and replicated to both devices."""
     import jax
     import jax.numpy as jnp
     from jax.sharding import NamedSharding, PartitionSpec as P
+
+    if dict(mesh.shape) != {"replica": 1, "model": 2}:
+        raise RuntimeError(f"model-axis collective requires mesh (1,2), got {dict(mesh.shape)}")
+    expected_spec = P("replica", "model")
+    values = jax.device_put(jnp.asarray([[0.0, 1.0]], dtype=jnp.float32), NamedSharding(mesh, expected_spec))
+    if values.shape != (1, 2) or tuple(values.sharding.spec) != tuple(expected_spec):
+        raise RuntimeError(f"collective input has shape {values.shape} and sharding {values.sharding.spec}; "
+                           "expected shape (1,2) with P('replica','model')")
+    input_shards = list(values.addressable_shards)
+    input_by_device = {f"{shard.device.platform}:{shard.device.id}": jax.device_get(shard.data).tolist()
+                       for shard in input_shards}
+    input_local_shapes = {f"{shard.device.platform}:{shard.device.id}": list(shard.data.shape)
+                          for shard in input_shards}
+    if len(input_shards) != 2 or len(input_by_device) != 2:
+        raise RuntimeError(f"collective input did not shard across two distinct devices: {input_by_device}")
+    if any(shape != [1, 1] for shape in input_local_shapes.values()):
+        raise RuntimeError(f"expected a (1,1) input tile on each model device, got {input_local_shapes}")
+    input_values = [part[0][0] for part in input_by_device.values() if len(part) == 1 and len(part[0]) == 1]
+    if sorted(input_values) != [0.0, 1.0]:
+        raise RuntimeError(f"model-axis devices did not receive distinct collective inputs: {input_by_device}")
+
+    # Each device receives a local (1,1) tile. psum preserves those dimensions;
+    # remove only the known singleton model-tile dimension so P('replica') maps
+    # to a rank-1 global output. The replica singleton remains intentional.
+    collective = jax.shard_map(lambda shard: jax.lax.psum(shard, "model")[:, 0], mesh=mesh,
+                               in_specs=expected_spec, out_specs=P("replica"), check_vma=False)
+    sums = jax.jit(collective)(values)
+    sums.block_until_ready()
+    observed_array = jax.device_get(sums)
+    observed = observed_array.tolist()
+    output_shards = list(sums.addressable_shards)
+    output_by_device = {f"{shard.device.platform}:{shard.device.id}": jax.device_get(shard.data).tolist()
+                        for shard in output_shards}
+    output_local_shapes = {f"{shard.device.platform}:{shard.device.id}": list(shard.data.shape)
+                           for shard in output_shards}
+    if observed_array.shape != (1,) or observed != [1.0]:
+        raise RuntimeError(f"two-GPU model-axis collective returned shape {observed_array.shape} value {observed}; "
+                           "expected shape (1,) value [1.0]")
+    if (len(output_shards) != 2 or set(output_by_device) != set(input_by_device)
+            or any(shape != [1] for shape in output_local_shapes.values())
+            or any(part != [1.0] for part in output_by_device.values())):
+        raise RuntimeError(f"collective result was not replicated with value 1.0 on both model devices: "
+                           f"{output_by_device}")
+    return {"collective_input_shape": list(values.shape), "collective_input_sharding": str(values.sharding.spec),
+            "collective_input_local_shapes": input_local_shapes, "collective_input_by_device": input_by_device,
+            "collective_output_shape": list(observed_array.shape),
+            "collective_output_sharding": str(sums.sharding.spec),
+            "collective_output_local_shapes": output_local_shapes, "collective_output_by_device": output_by_device,
+            "collective_model_sum": observed}
+
+
+def validate_gpu(report_dir, minimum_disk_bytes=MIN_DISK_BYTES, *, root=None, config_path=None):
+    """Validate exactly two local JAX GPUs, a 1x2 mesh, and a model-axis collective."""
+    import jax
     from distributed.gpu_mesh import create_gpu_inference_mesh
 
     checkpoint_status = checkpoint_assets_status(root, config_path) if root is not None and config_path is not None else None
@@ -253,17 +307,18 @@ def validate_gpu(report_dir, minimum_disk_bytes=MIN_DISK_BYTES, *, root=None, co
                            "before downloading the incomplete checkpoint")
     if dict(mesh.shape) != {"replica": 1, "model": 2}:
         raise RuntimeError(f"unexpected GPU mesh shape {dict(mesh.shape)}; expected replica=1, model=2")
-    values = jax.device_put(jnp.asarray([[0.0, 1.0]], dtype=jnp.float32),
-                            NamedSharding(mesh, P("replica", "model")))
-    collective = jax.shard_map(lambda shard: jax.lax.psum(shard, "model"), mesh=mesh,
-                               in_specs=P("replica", "model"), out_specs=P("replica"), check_vma=False)
-    sums = jax.jit(collective)(values)
-    sums.block_until_ready()
-    observed = jax.device_get(sums).tolist()
-    if observed != [1.0]:
-        raise RuntimeError(f"two-GPU model-axis collective returned {observed}, expected [1.0]")
+    try:
+        collective_report = validate_model_axis_collective(mesh)
+    except Exception as exc:
+        report["collective_validation_passed"] = False
+        report["collective_validation_error"] = {"type": type(exc).__name__, "message": str(exc)}
+        _write(report_dir / "preflight/runtime_report.json", report)
+        raise
     result = {"mesh_shape": dict(mesh.shape), "logical_device_order": list(topology.logical_device_order),
-              "collective_model_sum": observed, "gpu_computation_passed": True}
+              **collective_report, "gpu_computation_passed": True}
+    report["collective_validation_passed"] = True
+    report.update(collective_report)
+    _write(report_dir / "preflight/runtime_report.json", report)
     _write(report_dir / "preflight/mesh_validation.json", result)
     return {**report, **result}
 

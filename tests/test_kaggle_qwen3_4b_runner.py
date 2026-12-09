@@ -172,6 +172,25 @@ def test_gpu_smoke_selects_t4_config_and_propagates_backend(tmp_path):
     assert manifest["device_backend"] == "gpu" and manifest["model_config"] == str(expected)
 
 
+def test_preflight_exception_is_failed_in_manifest_even_if_zip_succeeds(tmp_path):
+    args = runner.parse_args(["--mode", "preflight", "--device-backend", "gpu",
+                              "--output-dir", str(tmp_path / "results")])
+    root = tmp_path / "repo"
+    root.mkdir()
+    with mock.patch("models.device.resolve_execution_backend", return_value="gpu"), \
+            mock.patch.object(runner, "bootstrap_repository", return_value=(root, runner.DEFAULT_REPO_REF)), \
+            mock.patch.object(runner, "ensure_non_jax_dependencies", return_value={"before": {}, "after": {}}), \
+            mock.patch.object(runner, "validate_gpu", side_effect=RuntimeError("collective validation failed")):
+        assert runner.run(args) == 1
+    archive = args.output_dir.resolve().parent / (args.output_dir.name + ".zip")
+    assert archive.is_file()
+    with zipfile.ZipFile(archive) as zf:
+        manifest = json.loads(zf.read("qwen3_4b_evaluation_results/run_manifest.json"))
+        assert manifest["status"] == "failed"
+        assert manifest["failure"]["phase"] == "GPU preflight"
+        assert manifest["failure"]["message"] == "collective validation failed"
+
+
 def test_repository_discovery_and_checkout_ref_validation(tmp_path):
     root = tmp_path / "repo"
     (root / "models").mkdir(parents=True)

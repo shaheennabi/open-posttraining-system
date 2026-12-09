@@ -26,6 +26,7 @@ from models.tensor_parallel import (
     make_vocab_embedding,
     make_vocab_logits,
 )
+from scripts.kaggle.run_qwen3_4b_evaluation import validate_model_axis_collective
 
 
 def sharded_params(mesh, config, source):
@@ -89,6 +90,12 @@ def main():
     # that exact model degree on two forced CPU devices, without TPU hardware.
     gpu_mesh = Mesh(np.asarray(devices[:2], dtype=object).reshape(1, 2),
                     axis_names=("replica", "model"))
+    collective_report = validate_model_axis_collective(gpu_mesh)
+    assert collective_report["collective_input_shape"] == [1, 2]
+    assert collective_report["collective_output_shape"] == [1]
+    assert sorted(part[0][0] for part in collective_report["collective_input_by_device"].values()) == [0.0, 1.0]
+    assert len(collective_report["collective_output_by_device"]) == 2
+    assert all(part == [1.0] for part in collective_report["collective_output_by_device"].values())
     gpu_params = sharded_params(gpu_mesh, config, source)
     gpu_runner = TensorParallelQwen3(config, gpu_params, gpu_mesh, cache_capacity=12,
                                      cache_dtype=jnp.float16)
