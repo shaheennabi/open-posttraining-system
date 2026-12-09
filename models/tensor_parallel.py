@@ -201,6 +201,33 @@ class TensorParallelQwen3:
                                         self._cache_sharding)
         self.value_cache = jnp.zeros_like(self.key_cache)
         self.position = 0
+        self._forward_executable = jax.jit(self._build_forward())
+
+    def _build_forward(self):
+        """Build a pure whole-forward computation; request state stays dynamic."""
+        config = self.config
+        embedding = self._embedding
+        block = self._block
+        logits_projection = self._logits
+
+        def run(token_ids, params, key_cache, value_cache, position):
+            x = embedding(token_ids, params["embed_tokens"])
+
+            def layer_step(hidden, layer_inputs):
+                layer_params, layer_key, layer_value = layer_inputs
+                hidden, next_key, next_value = block(
+                    hidden, layer_params, layer_key, layer_value, position,
+                    jnp.asarray(config.rope_theta, jnp.float32),
+                    jnp.asarray(config.rms_norm_eps, jnp.float32))
+                return hidden, (next_key, next_value)
+
+            x, (next_keys, next_values) = jax.lax.scan(
+                layer_step, x, (params["layers"], key_cache, value_cache))
+            x = rms_norm(x, params["final_norm"], config.rms_norm_eps)
+            logits = logits_projection(x, params["embed_tokens"])
+            return logits, next_keys, next_values
+
+        return run
 
     def reset(self):
         self.key_cache = jnp.zeros_like(self.key_cache)
@@ -216,20 +243,9 @@ class TensorParallelQwen3:
             raise ValueError("token batch must match the selected logical replica mesh")
         if self.position + token_ids.shape[1] > self.cache_capacity:
             raise ValueError("distributed KV cache capacity exceeded")
-        x = self._embedding(token_ids, self.params["embed_tokens"])
-        next_keys, next_values = [], []
-        for i in range(self.config.num_hidden_layers):
-            p = {name: value[i] for name, value in self.params["layers"].items()}
-            x, key, value = self._block(x, p, self.key_cache[i], self.value_cache[i],
-                                        jnp.asarray(self.position, jnp.int32),
-                                        jnp.asarray(self.config.rope_theta, jnp.float32),
-                                        jnp.asarray(self.config.rms_norm_eps, jnp.float32))
-            next_keys.append(key)
-            next_values.append(value)
-        x = rms_norm(x, self.params["final_norm"], self.config.rms_norm_eps)
-        logits = self._logits(x, self.params["embed_tokens"])
-        self.key_cache = jax.device_put(jnp.stack(next_keys), self._cache_sharding)
-        self.value_cache = jax.device_put(jnp.stack(next_values), self._cache_sharding)
+        logits, self.key_cache, self.value_cache = self._forward_executable(
+            token_ids, self.params, self.key_cache, self.value_cache,
+            jnp.asarray(self.position, jnp.int32))
         self.position += token_ids.shape[1]
         return logits
 

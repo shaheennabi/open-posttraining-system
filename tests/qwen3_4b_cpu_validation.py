@@ -112,6 +112,13 @@ def main():
     stablehlo = str(staged_block.compiler_ir(dialect="stablehlo"))
     assert "stablehlo.dot_general" in stablehlo, "block body was not lowered as staged matrix operations"
     assert "stablehlo.all_reduce" in stablehlo, "staged block omitted its tensor-parallel collectives"
+    staged_forward = gpu_runner._forward_executable.lower(
+        jnp.asarray([[2, 5, 7]], jnp.int32), gpu_runner.params,
+        gpu_runner.key_cache, gpu_runner.value_cache, jnp.asarray(0, jnp.int32))
+    forward_hlo = str(staged_forward.compiler_ir(dialect="stablehlo"))
+    assert "stablehlo.while" in forward_hlo, "forward must stage the layer loop as a scan, not Python dispatches"
+    assert "stablehlo.dot_general" in forward_hlo and "stablehlo.all_reduce" in forward_hlo, \
+        "staged forward must include tensor-parallel math and collectives"
     gpu_ids = jnp.asarray([[2, 5, 7]], jnp.int32)
     gpu_logits = gpu_runner.forward(gpu_ids)
     gpu_reference = qwen3_forward(gpu_ids, reference_params, config=config)[0]
