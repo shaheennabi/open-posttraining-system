@@ -209,6 +209,7 @@ class TensorParallelQwen3:
         embedding = self._embedding
         block = self._block
         logits_projection = self._logits
+        greedy_argmax = self._argmax
 
         def run(token_ids, params, key_cache, value_cache, position):
             x = embedding(token_ids, params["embed_tokens"])
@@ -225,7 +226,8 @@ class TensorParallelQwen3:
                 layer_step, x, (params["layers"], key_cache, value_cache))
             x = rms_norm(x, params["final_norm"], config.rms_norm_eps)
             logits = logits_projection(x, params["embed_tokens"])
-            return logits, next_keys, next_values
+            next_token_ids = greedy_argmax(logits[:, -1, :])
+            return logits, next_token_ids, next_keys, next_values
 
         return run
 
@@ -237,17 +239,31 @@ class TensorParallelQwen3:
     def release(self):
         del self.key_cache, self.value_cache
 
-    def forward(self, token_ids):
+    def _execute_forward(self, token_ids):
         token_ids = jax.device_put(jnp.asarray(token_ids, dtype=jnp.int32), self._tokens_sharding)
         if token_ids.shape[0] != self.replica_count:
             raise ValueError("token batch must match the selected logical replica mesh")
         if self.position + token_ids.shape[1] > self.cache_capacity:
             raise ValueError("distributed KV cache capacity exceeded")
-        logits, self.key_cache, self.value_cache = self._forward_executable(
-            token_ids, self.params, self.key_cache, self.value_cache,
-            jnp.asarray(self.position, jnp.int32))
+        # Inference requires the staged shard_map path. Some notebook runtimes
+        # set JAX_DISABLE_JIT globally; allowing that setting here executes
+        # collectives eagerly and compiles them primitive-by-primitive.
+        with jax.disable_jit(False):
+            logits, next_token_ids, self.key_cache, self.value_cache = self._forward_executable(
+                token_ids, self.params, self.key_cache, self.value_cache,
+                jnp.asarray(self.position, jnp.int32))
         self.position += token_ids.shape[1]
+        return logits, next_token_ids
+
+    def forward(self, token_ids):
+        """Return sharded logits while executing the same compiled TP pass."""
+        logits, _ = self._execute_forward(token_ids)
         return logits
+
+    def forward_greedy(self, token_ids):
+        """Run forward and vocab-parallel greedy selection in one compiled call."""
+        _, next_token_ids = self._execute_forward(token_ids)
+        return next_token_ids
 
     def greedy_next(self, logits):
         local = logits[:, -1, :]

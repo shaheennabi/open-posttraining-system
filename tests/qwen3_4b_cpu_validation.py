@@ -125,8 +125,21 @@ def main():
     np.testing.assert_allclose(np.asarray(gpu_logits), np.asarray(gpu_reference),
                                rtol=.06, atol=.06,
                                err_msg="two-way FP16-cache tensor parallel versus dense reference")
-    np.testing.assert_array_equal(np.asarray(gpu_runner.greedy_next(gpu_logits)),
+    gpu_runner.reset()
+    selected = gpu_runner.forward_greedy(gpu_ids)
+    np.testing.assert_array_equal(np.asarray(selected),
                                   np.asarray(jnp.argmax(gpu_reference[:, -1], axis=-1)))
+    gpu_runner.reset()
+    cache_size_before_disabled_context = gpu_runner._forward_executable._cache_size()
+    jit_override_ids = jnp.asarray([[2, 5, 7, 8]], jnp.int32)
+    with jax.disable_jit(True):
+        override_selected = gpu_runner.forward_greedy(jit_override_ids)
+    assert gpu_runner._forward_executable._cache_size() > cache_size_before_disabled_context, \
+        "tensor-parallel inference must stage a new shape even if the outer runtime disables JIT"
+    override_reference = qwen3_forward(jit_override_ids, reference_params, config=config)[0]
+    np.testing.assert_array_equal(np.asarray(override_selected),
+                                  np.asarray(jnp.argmax(override_reference[:, -1], axis=-1)))
+    gpu_runner.reset()
     assert gpu_runner.key_cache.dtype == jnp.float16
     gpu_runner.reset()
     assert gpu_runner.position == 0 and not bool(jnp.any(gpu_runner.key_cache))

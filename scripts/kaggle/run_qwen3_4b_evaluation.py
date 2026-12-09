@@ -293,6 +293,7 @@ def validate_gpu(report_dir, minimum_disk_bytes=MIN_DISK_BYTES, *, root=None, co
     report = {"python": sys.version, "os": platform.platform(), "ram_available_bytes": _available_ram(),
               "packages": package_versions(), "requested_backend": "gpu", "process_count": jax.process_count(),
               "process_index": jax.process_index(), "device_count": len(devices),
+              "jax_disable_jit": bool(jax.config.jax_disable_jit),
               "addressable_device_count": len(local_devices), "devices": topology.to_dict()["devices"],
               "devices_by_process": topology.to_dict()["devices_by_process"],
               "physical_connectivity": "unknown", "nvidia_smi": _nvidia_smi_report(),

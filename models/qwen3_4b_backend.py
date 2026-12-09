@@ -182,8 +182,7 @@ class Qwen3_4BBackend:
         if self.tensor_parallel is not None:
             self.tensor_parallel.reset()
             rows = [ids] * self.tensor_parallel.replica_count
-            logits = self.tensor_parallel.forward(rows)
-            next_ids = jax.device_get(self.tensor_parallel.greedy_next(logits)).tolist()
+            next_ids = jax.device_get(self.tensor_parallel.forward_greedy(rows)).tolist()
             generated = []
             stopped = False
             token = int(next_ids[0])
@@ -194,8 +193,8 @@ class Qwen3_4BBackend:
                 generated.append(token)
                 if len(generated) == request.generation.max_new_tokens:
                     break
-                logits = self.tensor_parallel.forward([[token]] * self.tensor_parallel.replica_count)
-                next_ids = jax.device_get(self.tensor_parallel.greedy_next(logits)).tolist()
+                next_ids = jax.device_get(self.tensor_parallel.forward_greedy(
+                    [[token]] * self.tensor_parallel.replica_count)).tolist()
                 token = int(next_ids[0])
             result = self.tokenizer.decode(generated, skip_special_tokens=True)
             return ModelResponse(result, len(ids), len(generated),
