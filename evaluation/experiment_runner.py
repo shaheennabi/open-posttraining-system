@@ -724,8 +724,15 @@ def _validate_declared_runtime_config(condition: ExperimentCondition, trial: Tri
         requested = requested_backend.lower()
         if requested in {"scripted", "fake", "test"} and "backend" not in actual_backend:
             raise ValueError(f"declared {requested_backend} backend does not match actual backend {actual_backend!r}")
-        if requested in {"qwen3", "qwen3-0.6b"} and "qwen3-0.6b" not in actual_model:
-            raise ValueError(f"declared Qwen3 backend does not match actual model {actual.get('model_name')!r}")
+        qwen3_model_markers = {
+            "qwen3": "qwen3",
+            "qwen3-0.6b": "qwen3-0.6b",
+            "qwen3-4b": "qwen3-4b",
+        }
+        expected_model_marker = qwen3_model_markers.get(requested)
+        if expected_model_marker is not None and expected_model_marker not in actual_model:
+            raise ValueError(f"declared {requested_backend} backend does not match actual model "
+                             f"{actual.get('model_name')!r}")
     requested_generation = condition.execution_config.get("generation_config")
     if requested_generation is None:
         requested_generation = trial.execution_config.get("experiment", {}).get("generation_config")

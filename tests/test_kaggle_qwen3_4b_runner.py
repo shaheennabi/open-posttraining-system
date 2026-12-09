@@ -136,9 +136,21 @@ def test_cli_defaults_to_full_and_accepts_options(tmp_path):
     assert (selected.mode, selected.repetitions, selected.seed, selected.skip_download) == ("smoke", 3, 7, True)
 
 
+@pytest.mark.parametrize("config_name", ("qwen3_4b.json", "qwen3_4b_t4.json"))
+def test_qwen3_4b_profiles_fit_original_kashmir_agent_context(config_name):
+    config_path = Path(__file__).resolve().parents[1] / "configs/model" / config_name
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    assert config["max_context_length"] >= 8192
+    assert config["kv_cache_capacity"] >= 8192
+
+
 def test_gpu_smoke_selects_t4_config_and_propagates_backend(tmp_path):
     args = runner.parse_args(["--mode", "smoke", "--device-backend", "gpu",
                               "--output-dir", str(tmp_path / "results")])
+    stale_partial = args.output_dir / "smoke_test/partial_diagnostics.json"
+    stale_partial.parent.mkdir(parents=True)
+    stale_partial.write_text('{"status":"interrupted"}', encoding="utf-8")
+    (args.output_dir / "failure.json").write_text('{"phase":"old TPU preflight"}', encoding="utf-8")
     root = tmp_path / "repo"
     root.mkdir()
     backend = object()
@@ -168,6 +180,11 @@ def test_gpu_smoke_selects_t4_config_and_propagates_backend(tmp_path):
     expected = (root / "configs/model/qwen3_4b_t4.json").resolve()
     assert selected == {"preflight_config": expected, "download_config": expected,
                         "download_backend": "gpu", "smoke_config": expected, "smoke_backend": "gpu"}
+    assert not stale_partial.exists()
+    assert not (args.output_dir / "failure.json").exists()
+    with zipfile.ZipFile(args.output_dir.resolve().parent / (args.output_dir.name + ".zip")) as zf:
+        assert "qwen3_4b_evaluation_results/failure.json" not in zf.namelist()
+        assert "qwen3_4b_evaluation_results/smoke_test/partial_diagnostics.json" not in zf.namelist()
     manifest = json.loads((args.output_dir.resolve() / "run_manifest.json").read_text(encoding="utf-8"))
     assert manifest["device_backend"] == "gpu" and manifest["model_config"] == str(expected)
 

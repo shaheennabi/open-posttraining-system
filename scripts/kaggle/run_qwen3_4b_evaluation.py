@@ -638,6 +638,15 @@ def run(args):
     zip_path = (Path("/kaggle/working/qwen3_4b_evaluation_results.zip")
                 if kaggle else out.parent / (out.name + ".zip"))
     out.mkdir(parents=True, exist_ok=True)
+    # The output directory is reused by Kaggle. Remove run-level markers from a
+    # previous attempt so this run's ZIP cannot report an old failure/interrupt.
+    for stale_marker in (
+        out / "failure.json",
+        out / "evaluation/portal_pilot/failure.json",
+        out / "evaluation/kashmir_toy_scam/failure.json",
+        out / "smoke_test/partial_diagnostics.json",
+    ):
+        stale_marker.unlink(missing_ok=True)
     (out / "logs").mkdir(exist_ok=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         handlers=[logging.FileHandler(out / "logs/complete_run.log", encoding="utf-8"),

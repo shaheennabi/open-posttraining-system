@@ -4,6 +4,7 @@ import json
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,7 +23,8 @@ from evaluation import (
     register_task_verifiers,
 )
 from evaluation.experiment_recorder import ExperimentRecorder
-from evaluation.experiment_runner import ExperimentRunner, TrialExecution, _summaries, _trial_spec
+from evaluation.experiment_runner import (ExperimentRunner, TrialExecution, _summaries,
+                                          _trial_spec, _validate_declared_runtime_config)
 from evaluation.experiments import ExperimentResult, TrialResult, TrialSpec
 from environments.observation import ObservationBuilder
 from models.adapters import GenerationConfig, ModelResponse
@@ -419,6 +421,29 @@ def test_actual_paired_generation_mismatch_is_rejected_before_any_episode(tmp_pa
         runner.run(spec)
     assert factory_calls == ["no-comms", "permissioned"]
     assert not (tmp_path / spec.experiment_id).exists()
+
+
+@pytest.mark.parametrize("requested,actual_model,accepted", [
+    ("qwen3", "Qwen3-4B-Instruct-2507", True),
+    ("qwen3", "Qwen3-0.6B", True),
+    ("qwen3-4b", "Qwen3-4B-Instruct-2507", True),
+    ("qwen3-0.6b", "Qwen3-4B-Instruct-2507", False),
+])
+def test_declared_qwen3_model_alias_validation(requested, actual_model, accepted):
+    condition = SimpleNamespace(execution_config={"backend": requested})
+    trial = SimpleNamespace(execution_config={})
+    runtime = SimpleNamespace(
+        backend_metadata={"backend": "Qwen3_4BBackend", "model_name": actual_model},
+        backend_configuration={}, generation_config=None,
+    )
+    environment = SimpleNamespace(configuration_metadata={})
+
+    if accepted:
+        result = _validate_declared_runtime_config(condition, trial, runtime, environment)
+        assert result["backend_check"] == "matched"
+    else:
+        with pytest.raises(ValueError, match="does not match actual model"):
+            _validate_declared_runtime_config(condition, trial, runtime, environment)
 
 
 def test_paired_conditions_share_seed_and_keep_unique_trial_and_episode_ids():

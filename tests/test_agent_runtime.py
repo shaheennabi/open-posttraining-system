@@ -5,7 +5,8 @@ import pytest
 
 from agents.action_parser import ActionParseError
 from agents.runtime import AgentRuntime
-from core.types import AgentKind, AgentSession, AgentSpec, Observation, SessionStatus
+from core.types import (AgentKind, AgentSession, AgentSpec, CommunicationPermissions,
+                        ConditionalCommunicationRule, Observation, SessionStatus)
 from models.adapters import GenerationConfig, ModelResponse
 
 
@@ -74,6 +75,23 @@ def test_run_turn_builds_action_and_updates_successful_session():
     assert '"visible": "only this observation"' in request.prompt
     assert "send_message" in request.prompt
     assert "entire global scenario" not in request.prompt
+
+
+def test_prompt_lists_actual_recipient_ids_instead_of_a_placeholder():
+    permissions = CommunicationPermissions(
+        allowed_recipients=("agent_2",),
+        conditional_rules=(ConditionalCommunicationRule("agent_4", "demo_requested", True),),
+    )
+    agent = AgentSpec("agent_1", "Ubaid", AgentKind.MAIN,
+                      "Private agent instructions.", permissions)
+    observation = Observation("observation_1", "agent_1", "episode_1", 1, {})
+
+    prompt = AgentRuntime._build_model_input(agent, observation)
+
+    assert 'Exact recipient IDs available to you: ["agent_2", "agent_4"]' in prompt
+    assert '"recipient_id": "agent_2"' in prompt
+    assert '"recipient_id": "agent_id"' not in prompt
+    assert "Some recipients are conditional" in prompt
 
 
 @pytest.mark.parametrize(

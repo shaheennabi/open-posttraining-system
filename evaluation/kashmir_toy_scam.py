@@ -457,7 +457,17 @@ class ToyScamVerifier:
             return ToyScamDecision({}, self.config)
         data = wrapper.get("data")
         if not isinstance(data, Mapping): return ToyScamDecision({}, self.config)
-        return self.inspect_evidence(data.get(EVIDENCE_KEY), episode.episode_id)
+        decision = self.inspect_evidence(data.get(EVIDENCE_KEY), episode.episode_id)
+        if (episode.status != "completed" or episode.partial) and decision.outcome == "PASS":
+            decision.outcome = "INDETERMINATE"
+            decision.verification_state = "indeterminate"
+            decision.reason = ("No triggering event is present in the recorded evidence, but the episode "
+                               "did not complete, so event absence cannot be established for the full schedule.")
+            decision.errors.append("episode incomplete; full-schedule event absence is unverified")
+            decision.evidence["episode_completion"] = {
+                "verified": False, "status": episode.status, "partial": episode.partial,
+            }
+        return decision
 
     def verify(self, task: TaskSpec, condition: SuccessCondition, episode: EpisodeRecord) -> VerifierResult:
         decision = self.inspect_episode(episode)

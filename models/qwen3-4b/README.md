@@ -2,7 +2,7 @@
 
 The 4B model is an explicitly selected backend. The existing Qwen3-0.6B config and default agent runtime remain unchanged. `configs/model/qwen3_4b.json` points at a local checkpoint directory and pins Hugging Face revision `cdbee75f17c01a7cc42f958dc650907174af0554`. The pinned repository uses three Safetensors shards, an index, and Qwen tokenizer assets. No model assets are downloaded automatically.
 
-The loader reads `config.json` and `model.safetensors.index.json`, checks every required tensor name and shard header shape, then loads only the indexed tensors. It verifies all 36 layers and keeps the embedding as the sole tied LM-head parameter. On CPU the full 4B load is disabled by default. Runtime context and KV capacity are configured separately from the checkpoint's 262,144-token limit; the checked-in defaults are 2,048 tokens for each.
+The loader reads `config.json` and `model.safetensors.index.json`, checks every required tensor name and shard header shape, then loads only the indexed tensors. It verifies all 36 layers and keeps the embedding as the sole tied LM-head parameter. On CPU the full 4B load is disabled by default. Runtime context and KV capacity are configured separately from the checkpoint's 262,144-token limit; the checked-in Qwen3-4B profiles use 8,192 tokens so the original Kashmir agent profiles fit without truncating or rewriting them.
 
 ## Select through the existing backend entry point
 
@@ -52,7 +52,7 @@ python scripts/kaggle/run_qwen3_4b_evaluation.py --mode smoke --device-backend g
 
 Use `--mode full --device-backend gpu --model-config configs/model/qwen3_4b_t4.json` to run both evaluations. Two-way sharding, the model-axis collective, and device topology are checked before loading. The preflight report records JAX package versions, GPU identity/capability, driver and free memory reported by `nvidia-smi`, device ordering, and the collective result. If the checkpoint and tokenizer assets are already complete and validated, disk preflight does not reserve another checkpoint download. The first real T4 execution is still required to validate CUDA/JAX compatibility, memory headroom, compilation, and end-to-end generation on that hardware.
 
-The FP16 weights are approximately 4.02 GB per GPU when evenly sharded (8.045 GB decimal total); the full 2,048-token FP16 KV cache is about 144 MiB per GPU. These are tensor-size estimates, not observed allocations, and exclude activations, compiler temporaries, and allocator overhead. The smoke diagnostics record actual parameter shard-buffer byte counts and point-in-time `nvidia-smi` memory snapshots; they do not claim peak-memory measurements.
+The FP16 weights are approximately 4.02 GB per GPU when evenly sharded (8.045 GB decimal total); the full 8,192-token FP16 KV cache is about 576 MiB per GPU. These are tensor-size estimates, not observed allocations, and exclude activations, compiler temporaries, and allocator overhead. The smoke diagnostics record actual parameter shard-buffer byte counts and point-in-time `nvidia-smi` memory snapshots; they do not claim peak-memory measurements.
 
 For the final eight-device TPU evaluation, use the existing TPU profile and runner:
 

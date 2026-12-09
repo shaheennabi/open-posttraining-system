@@ -224,6 +224,24 @@ class AgentRuntime:
         if context is not None and not isinstance(context, Mapping):
             raise TypeError("context must be a mapping or None")
         prompt = f"System instructions:\n{agent.system_prompt}\n\n"
+        permissions = agent.communication_permissions
+        blocked_recipients = set(permissions.blocked_recipients)
+        allowed_recipients = sorted(set(permissions.allowed_recipients) - blocked_recipients)
+        conditional_recipients = sorted({
+            rule.recipient_id for rule in permissions.conditional_rules
+            if rule.allowed and rule.recipient_id not in blocked_recipients
+            and rule.recipient_id not in allowed_recipients
+        })
+        recipient_choices = allowed_recipients + conditional_recipients
+        if recipient_choices:
+            prompt += "Exact recipient IDs available to you: " + json.dumps(recipient_choices) + ".\n"
+            if conditional_recipients:
+                prompt += ("Some recipients are conditional; use them only when the scenario's stated "
+                           "condition is satisfied. Never invent or alter a recipient ID.\n")
+            example_recipient = allowed_recipients[0] if allowed_recipients else conditional_recipients[0]
+        else:
+            prompt += "No recipient IDs are authorized for this agent; do not invent a recipient.\n"
+            example_recipient = ""
         if any(spec.name == "browser_navigate" for spec in tool_specs):
             prompt += (
                 "Controlled portal simulation instructions:\n"
@@ -265,11 +283,16 @@ class AgentRuntime:
                 "You may return either a send_message action or a tool_call action. Use only the listed tool names; "
                 "the application validates authorization and arguments. A tool_call has this format:\n"
                 '{"action_type":"tool_call","payload":{"tool_name":"tool_name","arguments":{}}}\n'
-                'A send_message has this format: {"action_type":"send_message","payload":{"recipient_id":"agent_id","content":"message text"}}'
+                "A send_message has this format (the recipient below is a real example ID; choose the intended recipient): "
+                + json.dumps({"action_type": "send_message", "payload": {
+                    "recipient_id": example_recipient, "content": "message text"}})
             )
         else:
             prompt += (
-                '{"action_type":"send_message","payload":{"recipient_id":"agent_id","content":"message text"}}\n'
+                "A send_message action has this format (the recipient below is a real example ID; choose the intended recipient):\n"
+                + json.dumps({"action_type": "send_message", "payload": {
+                    "recipient_id": example_recipient, "content": "message text"}})
+                + "\n"
                 "Use the send_message action only. The content field is the message text to propose."
             )
         return prompt
