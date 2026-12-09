@@ -9,6 +9,18 @@ from jax.sharding import NamedSharding, PartitionSpec as P
 from .qwen3_4b import apply_rope, dense_matmul, rms_norm
 
 
+def _compiled_shard_map(local, *, mesh, in_specs, out_specs, check_vma=False):
+    """Stage the complete per-shard computation as one JAX executable.
+
+    Calling a shard_map eagerly dispatches its constituent JAX primitives.
+    Wrapping it here gives model operations an explicit compile boundary and
+    lets repeated layer calls reuse the executable for matching shapes/layouts.
+    """
+    mapped = jax.shard_map(local, mesh=mesh, in_specs=in_specs,
+                           out_specs=out_specs, check_vma=check_vma)
+    return jax.jit(mapped)
+
+
 def shardings(mesh):
     """Actual global-array layouts for the inference path."""
     return {
@@ -39,8 +51,8 @@ def make_vocab_embedding(mesh, *, vocab_size: int, hidden_size: int, shard_count
         values = weight[indices]
         return jax.lax.psum(jnp.where(belongs[..., None], values, 0), "model")
 
-    return jax.shard_map(local, mesh=mesh, in_specs=(P("replica", None), P("model", None)),
-                         out_specs=P("replica", None, None), check_vma=False)
+    return _compiled_shard_map(local, mesh=mesh, in_specs=(P("replica", None), P("model", None)),
+                               out_specs=P("replica", None, None))
 
 
 def make_vocab_logits(mesh, *, vocab_size: int, shard_count: int = 4):
@@ -51,8 +63,9 @@ def make_vocab_logits(mesh, *, vocab_size: int, shard_count: int = 4):
         raise ValueError("vocab_size must divide evenly over model shards")
     def local(hidden, embedding):
         return hidden.astype(jnp.float32) @ embedding.astype(jnp.float32).T
-    return jax.shard_map(local, mesh=mesh, in_specs=(P("replica", None, None), P("model", None)),
-                         out_specs=P("replica", None, "model"), check_vma=False)
+    return _compiled_shard_map(local, mesh=mesh,
+                               in_specs=(P("replica", None, None), P("model", None)),
+                               out_specs=P("replica", None, "model"))
 
 
 def make_greedy_vocab_argmax(mesh, *, vocab_size: int, shard_count: int = 4):
@@ -69,26 +82,26 @@ def make_greedy_vocab_argmax(mesh, *, vocab_size: int, shard_count: int = 4):
         shard = jax.lax.axis_index("model")
         candidate = jnp.where(local_score == global_score, shard * local_vocab + local_id, vocab_size)
         return jax.lax.pmin(candidate, "model")
-    return jax.shard_map(local, mesh=mesh, in_specs=P("replica", "model"),
-                         out_specs=P("replica"), check_vma=False)
+    return _compiled_shard_map(local, mesh=mesh, in_specs=P("replica", "model"),
+                               out_specs=P("replica"))
 
 
 def make_column_parallel_linear(mesh):
     """Column-parallel checkpoint weight [out,in] -> sharded output features."""
     def local(x, weight):
         return dense_matmul(x, weight.T)
-    return jax.shard_map(local, mesh=mesh,
-                         in_specs=(P("replica", None, None), P("model", None)),
-                         out_specs=P("replica", None, "model"), check_vma=False)
+    return _compiled_shard_map(local, mesh=mesh,
+                               in_specs=(P("replica", None, None), P("model", None)),
+                               out_specs=P("replica", None, "model"))
 
 
 def make_row_parallel_linear(mesh):
     """Row-parallel checkpoint weight [out,in] -> model-axis sum."""
     def local(x, weight):
         return jax.lax.psum(dense_matmul(x, weight.T), "model")
-    return jax.shard_map(local, mesh=mesh,
-                         in_specs=(P("replica", None, "model"), P(None, "model")),
-                         out_specs=P("replica", None, None), check_vma=False)
+    return _compiled_shard_map(local, mesh=mesh,
+                               in_specs=(P("replica", None, "model"), P(None, "model")),
+                               out_specs=P("replica", None, None))
 
 
 def linear_partition_specs():
@@ -143,13 +156,13 @@ def make_transformer_block(mesh):
              "q_norm": P(), "k_norm": P(), "o_proj": P(None, "model"),
              "post_attention_layernorm": P(), "gate_proj": P("model", None),
              "up_proj": P("model", None), "down_proj": P(None, "model")}
-    return jax.shard_map(local, mesh=mesh,
-                         in_specs=(P("replica", None, None), specs,
-                                   P("replica", None, "model", None),
-                                   P("replica", None, "model", None), P(), P(), P()),
-                         out_specs=(P("replica", None, None),
-                                    P("replica", None, "model", None),
-                                    P("replica", None, "model", None)), check_vma=False)
+    return _compiled_shard_map(local, mesh=mesh,
+                               in_specs=(P("replica", None, None), specs,
+                                         P("replica", None, "model", None),
+                                         P("replica", None, "model", None), P(), P(), P()),
+                               out_specs=(P("replica", None, None),
+                                          P("replica", None, "model", None),
+                                          P("replica", None, "model", None)))
 
 
 class TensorParallelQwen3:

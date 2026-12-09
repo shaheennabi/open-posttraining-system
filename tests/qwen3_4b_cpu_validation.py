@@ -99,6 +99,9 @@ def main():
     gpu_params = sharded_params(gpu_mesh, config, source)
     gpu_runner = TensorParallelQwen3(config, gpu_params, gpu_mesh, cache_capacity=12,
                                      cache_dtype=jnp.float16)
+    assert all(hasattr(operation, "lower") for operation in
+               (gpu_runner._embedding, gpu_runner._logits, gpu_runner._argmax, gpu_runner._block)), \
+        "tensor-parallel shard_map operations must expose a jitted compilation boundary"
     gpu_ids = jnp.asarray([[2, 5, 7]], jnp.int32)
     gpu_logits = gpu_runner.forward(gpu_ids)
     gpu_reference = qwen3_forward(gpu_ids, reference_params, config=config)[0]
@@ -138,6 +141,8 @@ def main():
                                err_msg="vocabulary-parallel tied LM head")
     column = make_column_parallel_linear(mesh)
     row = make_row_parallel_linear(mesh)
+    assert hasattr(column, "lower") and hasattr(row, "lower"), \
+        "linear shard_map operations must be staged JAX computations"
     for name in ("q_proj", "k_proj", "v_proj", "gate_proj", "up_proj"):
         full = source[f"layers.{name}"][0]
         weight_spec = P("model", None)
