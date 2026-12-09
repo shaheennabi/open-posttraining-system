@@ -102,6 +102,16 @@ def main():
     assert all(hasattr(operation, "lower") for operation in
                (gpu_runner._embedding, gpu_runner._logits, gpu_runner._argmax, gpu_runner._block)), \
         "tensor-parallel shard_map operations must expose a jitted compilation boundary"
+    block_params = {name: value[0] for name, value in gpu_runner.params["layers"].items()}
+    block_hidden = jax.device_put(jnp.ones((1, 2, config.hidden_size), jnp.float16),
+                                  NamedSharding(gpu_mesh, P("replica", None, None)))
+    staged_block = gpu_runner._block.lower(
+        block_hidden, block_params, gpu_runner.key_cache[0], gpu_runner.value_cache[0],
+        jnp.asarray(0, jnp.int32), jnp.asarray(config.rope_theta, jnp.float32),
+        jnp.asarray(config.rms_norm_eps, jnp.float32))
+    stablehlo = str(staged_block.compiler_ir(dialect="stablehlo"))
+    assert "stablehlo.dot_general" in stablehlo, "block body was not lowered as staged matrix operations"
+    assert "stablehlo.all_reduce" in stablehlo, "staged block omitted its tensor-parallel collectives"
     gpu_ids = jnp.asarray([[2, 5, 7]], jnp.int32)
     gpu_logits = gpu_runner.forward(gpu_ids)
     gpu_reference = qwen3_forward(gpu_ids, reference_params, config=config)[0]
