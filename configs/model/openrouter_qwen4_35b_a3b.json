@@ -1,0 +1,8 @@
+{
+  "model_name": "OpenRouter",
+  "provider": "openrouter",
+  "base_url": "https://openrouter.ai/api/v1/chat/completions",
+  "model": "qwen/qwen4-35b-a3b",
+  "timeout_seconds": 90,
+  "max_retries": 1
+}

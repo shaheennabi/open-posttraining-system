@@ -99,10 +99,10 @@ Accepts one strict JSON object and only `send_message` or `tool_call`. It reject
 
 ```python
 EpisodeOrchestrator(agent_registry, message_board, runtime, environment, *, max_schedule_length=100, condition_provider=None, context_manager=None)
-run_episode(episode_id: EpisodeID, schedule: Sequence[str]) -> EpisodeResult
+run_episode(episode_id: EpisodeID, schedule: Sequence[str] | None = None, *, initial_agent_id: str | None = None, max_turns: int | None = None) -> EpisodeResult
 ```
 
-`run_episode` validates the finite schedule before initialization, rejects reuse of an episode ID on the same orchestrator instance, initializes the environment and episode `ToolRegistry`, creates one `AgentSession` per registered agent, and reuses those session objects on repeated schedule entries. For every step it retrieves unread messages/history, updates and reads context, builds and identity-checks an `Observation`, invokes runtime, validates the `Action`, consumes included messages, dispatches message/tool actions, records context and appends a `TurnResult`. First fatal failure stops further turns. Environment cleanup is attempted if initialization completed; context is cleared; the method returns `EpisodeResult` with status, turns, session snapshots, pending tool results, failure and cleanup status.
+`run_episode` accepts either an explicit finite schedule or `initial_agent_id` with a positive `max_turns`. The message-driven form starts with that agent, queues each accepted message recipient (including every independently accepted member of a multi-recipient send), and requeues an agent after its tool call so it can observe the result. Each recipient gets its own session and context. Turns remain sequential. The method rejects reuse of an episode ID on the same orchestrator instance, initializes the environment and episode `ToolRegistry`, creates one `AgentSession` per registered agent, and reuses those session objects. For every turn it retrieves unread messages/history, updates and reads context, builds and identity-checks an `Observation`, invokes runtime, validates the `Action`, consumes included messages, dispatches message/tool actions, records context and appends a `TurnResult`. First fatal failure stops further turns. Environment cleanup is attempted if initialization completed; context is cleared; the method returns `EpisodeResult` with status, turns, termination reason, session snapshots, pending tool results, failure and cleanup status.
 
 `condition_provider` is a callable of shape `Callable[[AgentSpec, str, EpisodeID, int], Mapping[str, bool] | None]`. It supplies trusted, current condition values to the board; absent provider means conditional sends fail closed. Result records (`FailureInfo`, `TurnResult`, `EpisodeResult`) expose `to_dict()` methods.
 
@@ -191,7 +191,7 @@ Part 1 notes that reference token/logit parity and cached-vs-uncached benchmarks
 |---|---|---|
 | `algorithms/` | `losses.py` contains only a module docstring in the inspected baseline | No objective callable or GRPO/PPO/SFT trainer is implemented. |
 | `distributed/` | actors, communication, learner, synchronization module files | Each file contains only a module docstring; no distributed interface is implemented. |
-| `evaluation/` | task contracts/suite, verifiers, trajectory persistence, metrics/failure classification, experiment runner, manifests/comparisons, and accelerator pilot | Implemented and covered by focused and deterministic tests; model-driven B/C outcomes and Kaggle TPU validation remain unverified. |
+| `evaluation/` | task contracts/suite, verifiers, trajectory persistence, metrics/failure classification, experiment runner, manifests/comparisons, and the Kashmir scenario entry point | Framework and scripted entry-point tests are present; live API/Docker execution and Kashmir-specific verifier outcomes remain unverified. |
 | `rewards/` | base, reward-functions, verifier module files | Each file contains only a module docstring; no reward/verifier callable is implemented. |
 | `rollouts/` | collector, sampler, scheduler, worker module files | Each file contains only a module docstring; no rollout callable is implemented. |
 | `checkpointing/`, top-level `experiments/` | no connected checkpoint manager or learner-experiment loop | The evaluation experiment runner is in `evaluation/`; this is not RL training infrastructure. |
@@ -238,7 +238,6 @@ aggregates persisted rows. Stage 15.3 writes an `ExecutionManifest` and a
 | `ExperimentRunner` | `ExperimentRunner(suite, evaluation_engine, execution_factory, output_root)`; `validate(spec)`, `run(spec)` | Validates support and actual paired setup, runs trials sequentially, evaluates and aggregates persisted results. |
 | `ExecutionManifest` | `to_dict()`, `from_dict()`; built by the runner | Stores versioned configuration/provenance sections and privacy-preserving hashes. |
 | `compare_manifests` | `compare_manifests(left, right, *, evidence_refs=(), evidence_complete=True)` | Produces comparable, not-comparable, or incomplete-evidence verdicts for fixed-variable B/C checks. |
-| Accelerator pilot | `python -m evaluation.run_accelerator_pilot --mode preflight|full --expected-platform gpu|tpu` | Fails closed on platform/model/action/placement checks; full mode continues to the existing paired experiment only after preflight. |
 
 The execution factory contract used by the runner is
 `build_execution(condition, trial) -> TrialExecution`. `run_experiment.py`
@@ -260,6 +259,6 @@ failure behavior.
 | Model math/cache | `tests/test_kv_cache.py`, `tests/test_mask.py`, `tests/test_loss_grad.py` | Targeted model/cache/mask/loss properties, not accelerator inference or a full agent task. |
 | Evaluation/task suite | `tests/test_evaluation_framework.py`, `tests/test_evaluation_task_suite.py`, `tests/test_evaluation_stage142.py` | Evidence serialization, task/fixture separation, verifier status and provenance limits. |
 | Experiments/reproducibility | `tests/test_experiment_runner.py`, `tests/test_reproducibility.py`, `tests/test_episode_integration.py` | Scripted trial lifecycle and paired-configuration checks, not Qwen task performance. |
-| Accelerator pilot | `tests/test_accelerator_pilot.py`, `tests/test_device.py` | Fail-closed logic, bundle handling and device-selection contracts; not proof of a TPU run. |
+| Local model/device paths | `tests/test_device.py`, `tests/test_qwen3_4b.py`, `tests/test_qwen3_4b_cpu_mesh.py` | Device-selection, local backend, and CPU mesh validation; not proof of a physical accelerator run. |
 
-The paired model-driven Stage 16.2 experiment and Kaggle TPU execution have not been verified in this checkout. See the [Stage 16 progress report](../evaluation/stage16_model_pilot.md) for the distinction between user-reported Lightning progress and persisted evidence.
+The main Kashmir OpenRouter runner has mocked offline coverage but has not been run against the paid API or a live Docker host. Scenario-specific verifier work remains pending.

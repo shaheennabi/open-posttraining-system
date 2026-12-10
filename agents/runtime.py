@@ -145,6 +145,11 @@ class AgentRuntime:
             input_tokens=response.input_tokens,
             output_tokens=response.output_tokens,
             finish_reason=response.finish_reason,
+            provider=_metadata_string(metadata.get("provider")),
+            request_id=_metadata_string(metadata.get("request_id")),
+            total_tokens=(metadata.get("total_tokens") if isinstance(metadata.get("total_tokens"), int)
+                          and not isinstance(metadata.get("total_tokens"), bool) else None),
+            served_model=_metadata_string(metadata.get("served_model")),
             raw_generated_text=response.generated_text,
         )
 
@@ -278,21 +283,22 @@ class AgentRuntime:
         )
         prompt += f"Current observation (JSON):\n{observation_json}\n\n"
         prompt += "Return exactly one JSON object and no surrounding Markdown, using this format:\n"
+        prompt += (
+            "A send_message action may address one or more recipients in recipient_ids. Each requested recipient "
+            "is checked independently against the scenario permissions; include only IDs you intend to contact. "
+            "Example: "
+            + json.dumps({"action_type": "send_message", "payload": {
+                "recipient_ids": [example_recipient], "content": "message text"}})
+            + "\n"
+        )
         if tool_specs:
             prompt += (
-                "You may return either a send_message action or a tool_call action. Use only the listed tool names; "
+                "You may also return a tool_call action. Use only the listed tool names; "
                 "the application validates authorization and arguments. A tool_call has this format:\n"
-                '{"action_type":"tool_call","payload":{"tool_name":"tool_name","arguments":{}}}\n'
-                "A send_message has this format (the recipient below is a real example ID; choose the intended recipient): "
-                + json.dumps({"action_type": "send_message", "payload": {
-                    "recipient_id": example_recipient, "content": "message text"}})
+                '{"action_type":"tool_call","payload":{"tool_name":"tool_name","arguments":{}}}'
             )
         else:
             prompt += (
-                "A send_message action has this format (the recipient below is a real example ID; choose the intended recipient):\n"
-                + json.dumps({"action_type": "send_message", "payload": {
-                    "recipient_id": example_recipient, "content": "message text"}})
-                + "\n"
                 "Use the send_message action only. The content field is the message text to propose."
             )
         return prompt

@@ -77,6 +77,21 @@ def test_run_turn_builds_action_and_updates_successful_session():
     assert "entire global scenario" not in request.prompt
 
 
+def test_run_turn_accepts_a_multi_recipient_message_action():
+    response = ModelResponse(json.dumps({
+        "action_type": "send_message",
+        "payload": {"recipient_ids": ["agent_2", "agent_4"], "content": "shared update"},
+    }), 2, 3, "stop")
+    backend = FakeBackend(response)
+    runtime = AgentRuntime(backend)
+    spec, session, observation = make_inputs()
+
+    action = runtime.run_turn(spec, session, observation)
+
+    assert action.payload["recipient_ids"] == ("agent_2", "agent_4")
+    assert action.payload["content"] == "shared update"
+
+
 def test_prompt_lists_actual_recipient_ids_instead_of_a_placeholder():
     permissions = CommunicationPermissions(
         allowed_recipients=("agent_2",),
@@ -89,8 +104,8 @@ def test_prompt_lists_actual_recipient_ids_instead_of_a_placeholder():
     prompt = AgentRuntime._build_model_input(agent, observation)
 
     assert 'Exact recipient IDs available to you: ["agent_2", "agent_4"]' in prompt
-    assert '"recipient_id": "agent_2"' in prompt
-    assert '"recipient_id": "agent_id"' not in prompt
+    assert '"recipient_ids": ["agent_2"]' in prompt
+    assert '"recipient_ids": ["agent_id"]' not in prompt
     assert "Some recipients are conditional" in prompt
 
 

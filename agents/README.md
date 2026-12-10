@@ -1,6 +1,6 @@
 # Agents: identity, conversation, and episode control
 
-The agents package is the coordination layer between scenario data, model inference, communication, tools, and environments. It does not own environment state, model weights, or tool implementations. It composes those pieces for one caller-scheduled episode.
+The agents package is the coordination layer between scenario data, model inference, communication, tools, and environments. It does not own environment state, model weights, or tool implementations. It supports explicit caller schedules and a message-driven episode that begins with one selected agent.
 
 ## Place in the system
 
@@ -24,7 +24,7 @@ flowchart LR
   O --> Z[EpisodeResult]
 ~~~
 
-The schedule is supplied by the caller. For each scheduled turn, the orchestrator loads that agent's visible board history and pending results, asks the environment to build an observation, retrieves that agent's context, and calls the runtime once. Trusted application code validates and dispatches the resulting action.
+For explicit schedules, each turn is supplied by the caller. For message-driven episodes, one initial agent runs first and each accepted message queues its recipient. The orchestrator loads that agent's visible board history and pending results, asks the environment to build an observation, retrieves that agent's context, and calls the runtime once. Trusted application code validates and dispatches the resulting action. A single send action can fan out to several recipients; permission checks remain independent, and each recipient's turn runs serially in message order.
 
 ## Files
 
@@ -34,7 +34,7 @@ The schedule is supplied by the caller. For each scheduled turn, the orchestrato
 | [message_board.py](message_board.py) | In-memory messages, permission checks, unread/history views, and per-episode sequence numbers. |
 | [context_manager.py](context_manager.py) | Cross-turn conversation and bounded action/tool details keyed by episode and agent. |
 | [runtime.py](runtime.py), [action_parser.py](action_parser.py) | One model request per turn and strict JSON-to-Action parsing. |
-| [orchestrator.py](orchestrator.py) | Session creation/reuse, ordered schedule, validation, dispatch, failure reporting, and cleanup. |
+| [orchestrator.py](orchestrator.py) | Session creation/reuse, explicit and message-driven turns, validation, dispatch, failure reporting, and cleanup. |
 | [agent.py](agent.py), [harness.py](harness.py), [execution_loop.py](execution_loop.py), [tool_registry.py](tool_registry.py) | No public callable implementation currently. The working tool registry is tools/registry.py. |
 
 ## Load and inspect the roster
@@ -73,6 +73,7 @@ from_scenario reads JSON and resolves prompt paths relative to the scenario dire
 | parse_action_response(response_text) | Strict model JSON text | (action_type, payload); raises ActionParseError on invalid or unsupported output. |
 | runtime.run_turn(agent, session, observation, tool_registry=None, context=None) | AgentSpec, matching AgentSession, Observation, optional ToolRegistry/context mapping | One Action. Identity/parser/backend errors propagate; the session advances only after valid output. |
 | EpisodeOrchestrator(...).run_episode(episode_id, schedule) | Unique episode ID and ordered agent ID sequence | EpisodeResult with ordered turns, session snapshots, pending results and cleanup/failure status. Invalid schedule fails before environment initialization. |
+| EpisodeOrchestrator(...).run_episode(episode_id, initial_agent_id="agent_1", max_turns=200) | Unique episode ID, initial agent, and finite turn budget | Starts with that agent, then invokes only accepted message recipients or an agent with a pending tool result. Ends when no work is pending or the budget is reached. |
 
 Constructor signatures are in the linked source. Underscore-prefixed functions are internal helpers, not supported call points.
 
@@ -80,9 +81,9 @@ Constructor signatures are in the linked source. Underscore-prefixed functions a
 
 AgentRuntime(backend=None, generation=None, tool_registry=None, *, device_backend="auto") accepts an injected ModelBackend for tests or loads the shared Qwen backend when backend is omitted. generation is a GenerationConfig. device_backend is auto, gpu, tpu, or cpu.
 
-parse_action_response(response_text) returns (action_type, payload) from exactly one strict JSON object. It supports send_message and tool_call; malformed JSON, duplicate/extra fields, unsupported type, and invalid payload raise ActionParseError. It does not repair output.
+parse_action_response(response_text) returns (action_type, payload) from exactly one strict JSON object. It supports send_message with one recipient_id or multiple recipient_ids, and tool_call; malformed JSON, duplicate/extra fields, unsupported type, and invalid payload raise ActionParseError. It does not repair output.
 
-EpisodeOrchestrator(agent_registry, message_board, runtime, environment, *, max_schedule_length=100, condition_provider=None, context_manager=None) composes the providers. condition_provider receives (agent_spec, recipient_id, episode_id, step_index) and returns a trusted mapping of condition names to booleans, or None. Omitting it means conditional messages fail closed. run_episode(episode_id, schedule) returns EpisodeResult; schedule is an ordered sequence of registered IDs, not a schedule config path.
+EpisodeOrchestrator(agent_registry, message_board, runtime, environment, *, max_schedule_length=100, condition_provider=None, context_manager=None) composes the providers. condition_provider receives (agent_spec, recipient_id, episode_id, step_index) and returns a trusted mapping of condition names to booleans, or None. Omitting it means conditional messages fail closed. run_episode(episode_id, schedule) retains explicit caller-scheduled behavior. run_episode(episode_id, initial_agent_id=..., max_turns=...) follows accepted message recipients without a fixed agent-ID sequence.
 
 Construct AgentContextManager(*, max_context_characters=100000, max_retained_turns=20, max_tool_result_details=10, max_tool_result_characters=8000) to change the limits. These values bound serialized context, recent turn details, retained tool-result details, and characters per tool output. Exceeding the required context budget raises ContextLimitError rather than silently dropping conversation content.
 
@@ -131,6 +132,6 @@ uv run pytest -q tests/test_agent_runtime.py tests/test_message_board.py tests/t
 
 Deterministic composition tests are tests/test_episode_integration.py and tests/test_portal_workflow.py. A scripted runtime does not prove that Qwen selected the same action.
 
-When changing this package, update scenario assets and tests at the affected boundary. Message notifications, parallel scheduling, persistent board storage, and a durable history database are not implemented here.
+When changing this package, update scenario assets and tests at the affected boundary. Recipient fan-out delivers multiple separately authorized messages from one action. Recipient turns are serialized so environment state changes retain a defined order; the model requests are not run concurrently.
 
 

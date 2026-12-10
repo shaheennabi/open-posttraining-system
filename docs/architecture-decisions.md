@@ -65,14 +65,14 @@
 - **Status:** implemented and tested for configured directions and fail-closed conditional behavior.
 - **Sources:** [`core/types.py`](../core/types.py), [`agents/message_board.py`](../agents/message_board.py), [`agents/orchestrator.py`](../agents/orchestrator.py).
 
-## ADR-07 · Use ordered message cursors rather than wake-ups
+## ADR-07 · Use ordered message cursors and recipient queues
 
 - **Problem:** An agent needs to retrieve only new messages and know when those messages have been consumed.
 - **Chosen approach:** in-memory episode message lists with per-episode sequence order and a cursor on `AgentSession`.
-- **Evidence:** orchestrator polls unread messages when an agent is scheduled and only marks them consumed after runtime/action validation succeeds.
-- **Rationale:** simple synchronous semantics fit the finite schedule. Historical record explicitly separates notifications as deferred in user instruction; no push service exists.
-- **Tradeoff:** no persistence, background workers, or automatic wake-up; board state is process memory.
-- **Status:** implemented; message ordering and cursor tests exist.
+- **Evidence:** the explicit-schedule mode polls unread messages at supplied turns; message-driven mode queues accepted recipients and invokes them on subsequent turns. Both modes mark messages consumed only after runtime/action validation succeeds.
+- **Rationale:** the in-memory board remains a message store; recipient invocation is owned by the existing orchestrator, not a second service.
+- **Tradeoff:** no persistence or background workers; recipient turns remain sequential.
+- **Status:** implemented; ordering, fan-out, cursor, and message-driven tests exist.
 - **Sources:** [`agents/message_board.py`](../agents/message_board.py), [`core/types.py`](../core/types.py).
 
 ## ADR-08 · Separate MessageBoard records from persistent prompt context
@@ -145,14 +145,14 @@
 - **Status:** implemented; deterministic in-process flow tests exist; actual isolated Docker/Playwright run is not assumed.
 - **Sources:** [`environments/portal_environment.py`](../environments/portal_environment.py), [`environments/fake_website/`](../environments/fake_website/), [`environments/browser_sandbox_image/`](../environments/browser_sandbox_image/).
 
-## ADR-15 · Centralize the finite episode loop in EpisodeOrchestrator
+## ADR-15 · Centralize episode execution in EpisodeOrchestrator
 
 - **Problem:** State, message delivery, context, model calls, dispatch, errors and cleanup must advance in a predictable order.
-- **Chosen approach:** caller supplies a finite schedule; one synchronous orchestrator owns the loop and returns ordered `TurnResult`s and an `EpisodeResult`.
-- **Evidence:** `run_episode` validates the schedule, creates sessions, checks observation/action identity, dispatches and cleans up.
-- **Rationale:** sequential ownership makes state transitions and failure points inspectable. The exact original motivation is not recorded.
-- **Tradeoff:** no async scheduling, parallel agents, retry policy, or notification delivery.
-- **Status:** implemented and tested, including failure/cleanup cases.
+- **Chosen approach:** one synchronous orchestrator supports an explicit schedule or a message-driven run from an initial agent with a finite turn budget.
+- **Evidence:** `run_episode` validates its selected mode, creates sessions, checks observation/action identity, dispatches, queues accepted recipients in message order, and cleans up.
+- **Rationale:** one owner keeps state transitions and failure points inspectable while allowing scenario communication to trigger turns.
+- **Tradeoff:** multi-recipient fan-out is delivered in one action, but model turns and environment operations are sequential.
+- **Status:** implemented and tested, including fan-out, failure, and cleanup cases.
 - **Sources:** [`agents/orchestrator.py`](../agents/orchestrator.py), [`tests/test_orchestrator.py`](../tests/test_orchestrator.py).
 
 ## ADR-16 · Test with injected backends and simulated adapters
@@ -172,7 +172,7 @@
 - **Evidence:** `evaluation/` now contains task/verifier contracts, a task suite, an experiment runner, trajectory and result persistence, and controlled condition support. The broader learning and research cycle is still incomplete.
 - **Rationale:** package boundaries allow later work to connect the components without treating directory names as evidence of completed training.
 - **Tradeoff:** the project can evaluate scripted or model-driven episodes without yet providing a complete RL training and research-analysis loop.
-- **Status:** evaluation and experiment execution are implemented; Stage 16 research experiments and the complete training loop remain pending.
+- **Status:** evaluation and experiment execution are implemented; scenario-specific verification, research analysis, and the complete training loop remain pending.
 - **Sources:** [`evaluation/README.md`](../evaluation/README.md), [`evaluation/experiment_runner.py`](../evaluation/experiment_runner.py), [`rollouts/`](../rollouts/), [`algorithms/`](../algorithms/).
 
 ## ADR-18 · Keep experimental conditions scoped to each episode
@@ -200,7 +200,7 @@
 
 - **Problem:** A request for GPU/TPU execution must not silently become a CPU experiment and then be described as accelerator evidence.
 - **Chosen approach:** `models.device.resolve_device()` accepts `auto`, `cpu`, `gpu`, or `tpu`; an unavailable explicit backend raises rather than falling back. Parameter trees and the request-local KV cache are placed against the selected device.
-- **Evidence:** [`models/device.py`](../models/device.py), [`tests/test_device.py`](../tests/test_device.py), and accelerator checks in [`evaluation/run_accelerator_pilot.py`](../evaluation/run_accelerator_pilot.py).
+- **Evidence:** [`models/device.py`](../models/device.py), [`tests/test_device.py`](../tests/test_device.py), and local mesh validation in [`tests/qwen3_4b_cpu_validation.py`](../tests/qwen3_4b_cpu_validation.py).
 - **Tradeoff:** environments without the requested runtime stop before model inference. Unit tests that replace JAX devices prove control flow, not real accelerator availability.
 - **Status:** Implemented. CPU placement is covered; user-reported T4 progress is not backed by a run bundle here, and TPU remains unverified.
 
@@ -220,23 +220,15 @@
 - **Tradeoff:** incomplete runtime/environment metadata yields `incomplete_evidence`; a `comparable` report checks configuration/evidence equality, not causal validity or task success.
 - **Status:** Implemented and tested with deterministic executions. The model-driven paired portal run remains pending.
 
-## ADR-23 · Gate accelerator experiments on a real model Action
-
-- **Problem:** JAX device discovery alone does not show that the checkpoint loads, inference runs on the selected device, or generated text follows the Action protocol.
-- **Chosen approach:** Stage 16.2 preflight checks the requested JAX platform, model assets, existing Qwen3 loading, parameter/input/logits/KV-cache placement, and one actual Runtime-to-parser-to-validated-Action turn. Full mode cannot start unless preflight passes.
-- **Evidence:** [`evaluation/run_accelerator_pilot.py`](../evaluation/run_accelerator_pilot.py), [`tests/test_accelerator_pilot.py`](../tests/test_accelerator_pilot.py), and [`evaluation/STAGE16_ACCELERATOR_RUNBOOK.md`](../evaluation/STAGE16_ACCELERATOR_RUNBOOK.md).
-- **Tradeoff:** preflight costs one full model turn and proves only the inference/action gate; it does not establish task completion, B/C outcomes, or cross-device equivalence.
-- **Status:** Runner implemented and tested without requiring inference. A T4 preflight was user-reported; its artifacts are absent here. Kaggle TPU and full B/C execution are pending.
-
 ## What Git history can and cannot tell us
 
 The readable history has two recent feature commits relevant to this narrative: `5f0702d Add agent orchestration and Qwen3 backend` introduced contracts, scenario registry, prompt files, communication, and backend; `c6a49f2 Add agent orchestration and sandbox environments` added runtime/context/orchestration and the sandbox/browser/portal integration. Earlier history includes the KV-cache work (`1192cdf`, `bf219f4`). The subjects and diffs establish sequence and changed code. They do not establish every design discussion or the exact reason alternatives were rejected. Where a reason above is not in a source comment or clear history, it is labeled engineering reasoning rather than historical fact.
 
 ## Execution evidence after implementation
 
-The committed source now includes the Stage 12 device-selection path, task/evaluation framework, task suite, experiment runner, reproducibility manifests, and Stage 16.2 accelerator pilot runner. Source presence and unit/integration coverage are implementation evidence; they do not establish a real model-driven B/C result. The user reported successful JAX operations and Qwen3 preflight on a Lightning AI Tesla T4, but the run logs/bundle are absent from this checkout. The paired portal experiment has not been run with persisted results, and Kaggle TPU validation remains planned.
+The source includes the Stage 12 device-selection path, task/evaluation framework, task suite, experiment runner, reproducibility manifests, local Qwen3 inference, and the OpenRouter backend. The active Kashmir entry point uses the existing scenario and OpenRouter; it has offline scripted coverage but has not been run against the paid API or a live Docker host. Local and distributed model code remains in place for future hardware validation.
 
-The local Stage 16 report records one CPU Qwen3 inference-to-Action turn and a later stopped CPU attempt. Those observations establish only the reported single-turn path and local resource limit. The exact recorded turn and the user-reported accelerator progress are distinguished in [`evaluation/stage16_model_pilot.md`](../evaluation/stage16_model_pilot.md).
+The local model and distributed CPU validation tests exercise the preserved Qwen3 inference path. The Kashmir entry point separately selects OpenRouter and is tested with a scripted backend; no paid-API or live-Docker run is claimed here.
 
 ## Evolution timeline
 

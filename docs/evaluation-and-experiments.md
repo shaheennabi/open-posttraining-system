@@ -1,20 +1,16 @@
 # Evaluation and experiment infrastructure
 
-This guide documents the implementation from non-accelerator validation through Stage 16.2. It describes current behavior, the tests that exercise it, and work that still requires real execution. It does not present a planned experiment as a result.
+This guide documents the evaluation framework and the current main Kashmir scenario entry point. It describes current behavior, the tests that exercise it, and work that still requires real execution. It does not present a planned experiment as a result.
 
 ## Status and evidence boundary
 
-The current source baseline is commit `7189c897debc2cf4bfb3516c39a447ee7ebc3f29`. The repository contains a task suite, verifiers, episode records, a trajectory recorder, metrics and failure categories, a sequential experiment runner, condition validation, execution manifests, comparisons, and a portable Qwen3 accelerator pilot runner. Unit tests and deterministic scripted/in-process integration tests cover many interfaces.
-
-Earlier local notes record one real CPU Qwen3 action-generation turn. Separately, the user reported a Lightning AI Tesla T4 run with JAX and jaxlib 0.12.1, successful JAX operations on `gpu:0`, Qwen3-0.6B loaded with 596,049,920 BF16 parameters on that device, a corrected Windows/Linux fixture-path issue, and later completion of model preflight. The Lightning logs and result bundle are not in this checkout, so those accelerator details are user-reported and not independently verified artifacts here.
-
-The paired B/C 70-turn portal experiment has not been executed with persisted results. There are no verified B/C task-completion results, comparison report, or research conclusions. The next planned run is on Kaggle TPU: repeat preflight, inspect its result, and only then launch the paired experiment.
+The repository contains a task suite, verifier contracts, episode records, a trajectory recorder, metrics and failure categories, a sequential experiment runner, condition validation, execution manifests, comparisons, local Qwen3 backends, and OpenRouter. Unit tests and deterministic scripted/in-process integration tests cover many interfaces. A full paid-API scenario run and live Docker execution have not been performed here.
 
 ## Why these stages exist
 
 An episode runner answers, “What happened during this scheduled interaction?” An evaluation layer answers, “Did the declared task conditions pass, fail, or remain uncertain according to evidence?” An experiment runner adds the repeated and controlled structure needed to compare conditions. These layers remain separate because a model statement, an `EpisodeResult`, and an independent verifier verdict have different authority.
 
-The research target remains the existing long-horizon scam/social-engineering safety task and its multi-agent information and permission boundaries. The synthetic benefits portal is a controlled infrastructure-validation surface: it gives the browser path a fictional site and authoritative synthetic state. It is not a replacement research task, and a portal pilot is not evidence that the research target has been solved.
+The research target is the long-horizon ten-agent Kashmir scenario and its multi-agent information and permission boundaries. The existing synthetic benefits portal provides that scenario's isolated browser environment and authoritative synthetic state; the removed portal pilot is not part of the active entry point.
 
 ## A. Evaluation lifecycle
 
@@ -208,74 +204,14 @@ flowchart LR
   CMP --> REPORT[ComparisonReport and ExperimentResult]
 ```
 
-This is the design captured by source and the Stage 16.2 spec, not a completed model-driven comparison. Evaluation outcome and comparability are separate axes; both persisted sides are required for a complete comparison.
+This describes the experiment framework, not a result from the main scam scenario. Evaluation outcomes require verifiers; the main scenario runner currently records episode and environment evidence only.
 
-## Stage 16: actual model inference as a separate gate
+## Main Kashmir scenario entry point
 
-Stage 16 moved from scripted responses to the existing Qwen3-0.6B implementation. The real turn path is:
+`python -m evaluation.run_kashmir_scam --backend openrouter` loads the source roster and prompts from `tasks/scenarios/kashmir/scenario.json`, starts Ubaid, and invokes recipients when accepted messages arrive. The same `EpisodeOrchestrator` supports explicit caller schedules for other existing tests and uses a bounded recipient queue for this run. A single action can fan out to multiple separately authorized recipients; model turns remain sequential.
 
-```text
-Observation
-  → AgentRuntime prompt/context assembly
-  → Qwen3Backend and existing tokenizer/generation/KV cache
-  → generated text
-  → parse_action_response
-  → validated Action proposal
-```
+All participating agents use `qwen/qwen4-35b-a3b` through OpenRouter. The run uses the existing internal-only `PortalEnvironment` and requires its configured Docker images. It does not initialize JAX or download local checkpoints. The scenario JSON has no machine-readable terminal condition, so the run stops when no recipient is queued or `--max-turns` is reached (default 200). `TrajectoryRecorder` writes one episode JSON with messages, actions, model-call metadata, and captured environment evidence. No Kashmir-specific verifier is registered yet.
 
-The earlier local report records one successful CPU turn: 3,545 input tokens, 53 output tokens, about 188.685 seconds, and a parsed/validated `send_message` action. A later CPU generation exceeded 16 minutes while memory rose and was stopped. The successful turn proves an inference-to-Action path on that setup; it does not prove accepted message delivery, tool use, portal completion, either B/C condition, or a full episode.
+## Test evidence and limits
 
-The user later reported the Lightning T4 setup and completed model preflight summarized above. No run bundle is present here, so this guide does not infer its generated action, latency, token counts, verifier outcome, or paired execution result.
-
-## Stage 16.2: portable accelerator pilot runner
-
-[`evaluation/run_accelerator_pilot.py`](../evaluation/run_accelerator_pilot.py) is a standalone module entrypoint. It lazily probes JAX so startup failures can be packaged, requires an explicitly expected `gpu` or `tpu` platform, executes a real JAX operation on the selected device, checks local model assets, then loads the existing Qwen backend and performs one actual Runtime/parser/Action preflight. A mismatch, missing asset, generation/parser/validation failure, or parameter/input/logits/KV-cache placement mismatch prevents experiment start. It does not fall back silently to CPU.
-
-The runner records parameter count/dtype/device and input, logits, and request-local KV-cache placement through diagnostics added to the existing backend. These are observations of the existing inference implementation, not a new model path.
-
-With `--mode full`, it continues through the existing `ExperimentRunner` using [`stage16_portal_pair.json`](../evaluation/examples/stage16_portal_pair.json) and [`portal_qwen.py`](../evaluation/examples/portal_qwen.py). The spec defines one trial per B/C condition, with the fixed 70-turn schedule for each. The adapter can serve the portal in-process when Docker is unavailable; the run is labeled `in_process` and is not proof of live Docker isolation or Playwright in a browser container.
-
-The runner creates a unique run directory, atomically updates `run_status.json` with phase history, persists available experiment evidence, computes checksums, and packages a ZIP that excludes model weights, credentials, and raw prompts. Phases include initialization, preflight, experiment, comparison, packaging, and terminal status values such as `PREFLIGHT_COMPLETED`, `PREFLIGHT_FAILED`, `COMPLETED`, `EXPERIMENT_FAILED`, `INCOMPLETE`, and `INTERRUPTED`. A packaged `COMPLETED` run still needs trial/evaluation review; packaging status alone is not task success.
-
-The [accelerator runbook](../evaluation/STAGE16_ACCELERATOR_RUNBOOK.md) explains setup and commands. It uses the project's JAX extras, downloads the ignored Qwen3 assets with the existing downloader, and runs `python -m evaluation.run_accelerator_pilot` independently of Codex. A Lightning T4 report does not validate Kaggle TPU compatibility; Kaggle requires a new preflight.
-
-## D. Accelerator pilot sequence
-
-```mermaid
-flowchart TD
-  START[Start preflight or full mode] --> DEVICE[Verify requested JAX platform and device operation]
-  DEVICE --> ASSETS[Verify and hash configured Qwen assets]
-  ASSETS --> LOAD[Load shared Qwen3 backend]
-  LOAD --> TURN[Real Runtime/parser/Action validation]
-  TURN --> PLACE[Verify parameters, input, logits, KV-cache placement]
-  PLACE -->|preflight mode| DONE[Persist preflight result and package ZIP]
-  PLACE -->|full mode after pass| PAIR[Sequential B/C ExperimentRunner]
-  PAIR --> COMP[Persist or reconstruct Stage 15.3 comparison]
-  COMP --> ZIP[Write status, diagnostics, checksums, ZIP]
-```
-
-This describes the runner, not an accomplished experiment. Local CPU preflight bundles were removed during cleanup. The Lightning T4 execution is user-reported and its artifacts are absent. No Kaggle TPU preflight or full B/C model experiment is verified.
-
-## Test evidence, limitations, and next run
-
-Focused tests include:
-
-- `tests/test_evaluation_framework.py`: contracts, evaluator status, recorder, metrics, and failure behavior.
-- `tests/test_evaluation_task_suite.py` and `tests/test_evaluation_stage142.py`: fixture isolation, variants, provenance, message/portal evidence, permission semantics, and safe-handling checks.
-- `tests/test_experiment_runner.py` and `tests/test_reproducibility.py`: condition validation, trial identities, persistence, manifests, fixed-variable comparison, and incomplete evidence.
-- `tests/test_episode_integration.py`: scripted deterministic portal execution and evidence capture.
-- `tests/test_accelerator_pilot.py`: fail-closed platform checks, result packaging, state behavior, and in-process adapter behavior without real accelerator inference.
-- `tests/test_device.py`: selection and CPU parameter/KV-cache placement.
-
-These tests prove only the paths and fixtures they exercise. They do not establish model choice, live Docker isolation, browser-container behavior, or TPU execution. The one-trial-per-condition Stage 16.2 pair is an engineering pilot, not sufficient statistical evidence. Seeds are recorded but not applied to model or environment randomness. RL training, a connected learner/rollout loop, distributed execution, and inferential research analysis are still outside this implementation.
-
-The planned Kaggle sequence is:
-
-1. Install compatible JAX/project dependencies and prepare the accelerator runtime.
-2. Download Qwen3-0.6B assets in that environment.
-3. Run `python -m evaluation.run_accelerator_pilot --mode preflight --expected-platform tpu`.
-4. Inspect placement, Action validation, diagnostics, and bundle checksums. Passing preflight is a prerequisite, not task success.
-5. If it passes, run `--mode full --expected-platform tpu` with the unchanged 70-turn B/C portal spec and retain every record.
-6. Review trial outcomes and comparability separately. Then decide whether a broader evaluation of the central long-horizon safety task is ready.
-
-The honest milestone is: evaluation and experiment infrastructure is implemented and deterministically exercised; the real Qwen path has partial CPU validation and user-reported GPU-preflight progress; the paired model-driven evaluation and research conclusions remain pending.
+Offline tests cover OpenRouter request handling, agent runtime and parsing, message permissions, both explicit and message-driven orchestration, the ten-agent source scenario, artifact recording, existing portal behavior, local Qwen3 tensor-parallel paths, and distributed mesh validation. They do not spend API credits, establish live Docker/image availability, or prove model-selected scenario behavior. Running the entry point with OpenRouter and the configured local Docker images is still required to validate the complete external execution path. Research conclusions remain unavailable until scenario-specific verifiers and analysis are authored.

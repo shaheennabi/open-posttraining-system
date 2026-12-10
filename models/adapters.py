@@ -84,6 +84,10 @@ class ModelCallRecord:
     error_message: str | None = None
     raw_generated_text: str | None = None
     requested_device: str | None = None
+    provider: str | None = None
+    request_id: str | None = None
+    total_tokens: int | None = None
+    served_model: str | None = None
 
     def __post_init__(self) -> None:
         if self.request_status not in {"succeeded", "failed"}:
@@ -92,7 +96,7 @@ class ModelCallRecord:
             raise ValueError("parse_status must be not_run, passed, or failed")
         if self.validation_status not in {"not_run", "passed", "failed"}:
             raise ValueError("validation_status must be not_run, passed, or failed")
-        for name in ("input_tokens", "output_tokens"):
+        for name in ("input_tokens", "output_tokens", "total_tokens"):
             value = getattr(self, name)
             if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
                 raise ValueError(f"{name} must be a nonnegative integer or None")
@@ -105,6 +109,7 @@ class ModelCallRecord:
             raise ValueError("latency_seconds must be finite and nonnegative or None")
         for name in (
             "backend", "model_name", "device", "requested_device", "finish_reason", "action_type",
+            "provider", "request_id", "served_model",
             "error_type", "error_message", "raw_generated_text",
         ):
             value = getattr(self, name)
@@ -127,6 +132,10 @@ class ModelCallRecord:
             "validation_status": self.validation_status,
             "error_type": self.error_type,
             "error_message": self.error_message,
+            "provider": self.provider,
+            "request_id": self.request_id,
+            "total_tokens": self.total_tokens,
+            "served_model": self.served_model,
         }
         if include_raw_output:
             result["raw_generated_text"] = self.raw_generated_text

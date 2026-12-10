@@ -6,7 +6,7 @@ An open research codebase for building and evaluating long-horizon, multi-agent 
 
 - [Interactive Part 2 guide](docs/index.html) — follows agent identity, communication, model requests, cross-turn context, tools, sandboxing, evaluation, and a complete episode flow.
 - [Part 2 article draft](docs/substack-part-2.md) — the long-form explanation of the implementation and its design decisions.
-- [Evaluation and experiments guide](docs/evaluation-and-experiments.md) — task cases, verifiers, trajectory recording, metrics, experiments, reproducibility, and the Stage 16.2 accelerator pilot.
+- [Evaluation and experiments guide](docs/evaluation-and-experiments.md) — task cases, verifiers, trajectory recording, metrics, experiments, reproducibility, and the main Kashmir scenario runner.
 - [API reference](docs/api-reference.md), [architecture decisions](docs/architecture-decisions.md), and [folder inventory](docs/folder-inventory.md).
 
 The Part 2 guide is also included in the companion GitHub Pages repository under `open-posttraining/part-2/`. The files in this repository's `docs/` directory are the source of that guide.
@@ -21,21 +21,21 @@ The repository now contains a working multi-agent execution and evaluation harne
 - **Multi-agent execution:** ten-agent scenario registry, prompt loading, permissioned message board, isolated agent context, structured action parsing, tool authorization/dispatch, and sequential episode orchestration.
 - **Controlled environments:** Docker sandbox and browser adapters, plus a fictional benefits portal backed by synthetic application and ledger state.
 - **Evaluation framework:** versioned task cases and fixtures, verifier contracts and registry, evidence-aware evaluation, episode trajectory records, metrics, and failure classification.
-- **Experiment infrastructure:** repeated trials, explicit communication conditions, persisted trial/evaluation records, reproducibility manifests, and condition comparisons. A portable accelerator pilot runner is available.
+- **Experiment infrastructure:** repeated trials, explicit communication conditions, persisted trial/evaluation records, reproducibility manifests, and condition comparisons. The Kashmir scenario has a single OpenRouter entry point.
 - **Tests and documentation:** unit, component, and deterministic integration coverage, with package guides and the interactive Part 2 article under `docs/`.
 
 ### Execution evidence and limits
 
 Automated tests and scripted integrations exercise many interfaces, but they are not equivalent to a full model-driven episode. Earlier local project notes record a single CPU Qwen3 inference-to-Action turn; that was not a task-completion episode. The Lightning AI Tesla T4 preflight details are recorded as user-reported because its logs and result bundle are not present in this checkout.
 
-The paired 70-turn B/C portal experiment has not been run with persisted results. There are no verified B/C task-completion results or research conclusions. The next planned evaluation is to repeat preflight on Kaggle TPU and then execute the paired experiment, retaining its result bundle for review.
+The long-horizon Kashmir scenario has offline scripted coverage but no live OpenRouter or Docker run in this checkout. No scenario-specific verifier is registered yet, so there are no research conclusions.
 
 ### Still to build or validate
 
 - A connected RL learner and training loop, including reward optimization.
 - A rollout collection pipeline connected to episode execution. Evaluation trajectory recording exists, but it is not a training-sample collector.
 - Distributed actor/learner execution and training checkpoint save/restore.
-- Broader model-driven evaluation of the long-horizon research task and verified real-execution evidence for accelerator, Docker, and browser paths.
+- A paid-API and Docker-backed run of the long-horizon scenario, followed by scenario-specific verifiers and research analysis.
 - Research analysis beyond the experiment runner's current descriptive comparisons.
 
 ## Repository layout and folder guides
@@ -51,7 +51,7 @@ Each maintained folder has a README describing its actual contents, role in the 
 | `environments/` | Scoped observations, Docker sandbox, and synthetic portal; coding and Countdown environments remain placeholders. |
 | `tasks/` | Kashmir scenario and prompts; Countdown data and Scam/KYC areas remain placeholders. Evaluation task cases and fixtures are under `evaluation/tasks/`. |
 | `configs/` | Qwen, sandbox, browser, and fictional portal configuration; training and rollout configuration areas remain placeholders. |
-| `evaluation/` | Task suite, verifiers, trajectory recorder, metrics, failure classification, sequential experiment runner, reproducibility records, and accelerator pilot. |
+| `evaluation/` | Task suite, verifiers, trajectory recorder, metrics, failure classification, experiment runner, reproducibility records, and the Kashmir scenario entry point. |
 | `tests/` | Unit, component, and deterministic integration tests; see `tests/README.md` for coverage boundaries. |
 | `rollouts/` | Reserved training-data collection package; no connected sample collector yet. |
 | `rewards/` | Reserved reward package; task verifiers currently live in `evaluation/`. |

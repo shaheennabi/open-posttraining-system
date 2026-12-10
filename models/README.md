@@ -10,6 +10,7 @@ flowchart LR
   Request --> Interface[ModelBackend.generate]
   Interface --> Qwen[Qwen3Backend]
   Interface --> Qwen4[Qwen3-4B backend (explicit config)]
+  Interface --> OpenRouter[OpenRouterBackend (explicit config)]
   Qwen --> Device[resolve_device selects one JAX device]
   Qwen --> Tokenizer[Qwen3Tokenizer]
   Qwen --> Weights[load_model and local safetensors]
@@ -53,6 +54,12 @@ print(response.input_tokens, response.output_tokens, response.finish_reason)
 
 This requires JAX and the local weights/tokenizer/config assets. device_backend may be auto, gpu, tpu, or cpu. auto uses the first device JAX exposes. An explicit unavailable backend raises ValueError instead of falling back. Once loaded, the shared backend stays on that device for the process; restart to switch.
 
+The main Kashmir run selects OpenRouter with `--backend openrouter`. It reads
+`OPENROUTER_API_KEY` from the process environment and uses the model in
+`configs/model/openrouter_qwen4_35b_a3b.json`; it does not download or load
+local model weights. See [evaluation/run_kashmir_scam.py](../evaluation/run_kashmir_scam.py)
+for the single scenario entry point.
+
 ## Main callable contracts
 
 | Call | Input | Output and failure behavior |
@@ -79,22 +86,10 @@ download_model(repo_id="Qwen/Qwen3-0.6B", local_dir=None) retrieves the supporte
 
 resolve_device selects one device and load_model places the parameter tree there. This is single-device placement, not sharding. DeviceSelection.to_dict() provides diagnostic metadata. A successful selection or fake-backend test does not show that a real generation completed; inspect the actual generation result and device placement on the target machine. Cross-device output comparisons are not automated.
 
-Earlier Stage 16 notes recorded one real `Qwen3-0.6B` CPU generation through
-the runtime, parser, and action validator. This was a single runtime-to-action
-diagnostic, not an episode or the paired communication experiment. A later CPU
-call was stopped after more than 16 minutes as memory use rose. The user later
-reported a successful Qwen3 model preflight on a Lightning AI Tesla T4; the
-GPU run records are not present here for independent verification. The
-[evaluation progress report](../evaluation/stage16_model_pilot.md) separates
-that report from verified repository artifacts and documents the next Kaggle
-TPU run.
-
-The accelerator pilot entrypoint uses the same backend and can report scalar
-parameter count/dtype and the actual parameter, input, logits, and request-local
-KV-cache devices. Per-call trajectory records also include the requested and
-actual device. These diagnostics do not change decoding or cache behavior;
-remote accelerator placement is considered verified only after a real run
-records matching device values. See the [accelerator runbook](../evaluation/STAGE16_ACCELERATOR_RUNBOOK.md).
+The `qwen3_backend.py`, Qwen3-4B backend, tokenizer, safetensors loaders,
+tensor-parallel code, mesh handling, replica paths, and KV cache remain the
+local execution path. The Kashmir OpenRouter entry point does not import or
+initialize them.
 
 ## Tests and changes
 

@@ -103,7 +103,7 @@ class AgentContextManager:
         session: AgentSession,
         observation: Observation,
         action: Action,
-        dispatch_result: SendResult | ToolResult | None,
+        dispatch_result: SendResult | tuple[SendResult, ...] | ToolResult | None,
         *,
         outcome: str,
         failure: str | None = None,
@@ -116,7 +116,8 @@ class AgentContextManager:
         if not isinstance(outcome, str) or not outcome:
             raise ValueError("outcome must be a non-empty string")
         if dispatch_result is not None and not isinstance(dispatch_result, (SendResult, ToolResult)):
-            raise TypeError("dispatch_result must be a SendResult, ToolResult, or None")
+            if not (isinstance(dispatch_result, tuple) and all(isinstance(item, SendResult) for item in dispatch_result)):
+                raise TypeError("dispatch_result must be a SendResult, message batch, ToolResult, or None")
 
         state = observation.to_dict()["visible_state"]
         state.pop("tool_results", None)  # retained once below, with explicit expiry metadata
@@ -173,7 +174,7 @@ class AgentContextManager:
         return {"messages": messages, "turns": turns}
 
     @staticmethod
-    def _dispatch_dict(result: SendResult | ToolResult | None) -> dict[str, Any] | None:
+    def _dispatch_dict(result: SendResult | tuple[SendResult, ...] | ToolResult | None) -> dict[str, Any] | None:
         if isinstance(result, ToolResult):
             return {"type": "tool_result", "success": result.success}
         if isinstance(result, SendResult):
@@ -183,6 +184,11 @@ class AgentContextManager:
                 "sequence": result.sequence,
                 "reason": result.reason, "reason_code": result.reason_code,
                 "duplicate": result.duplicate,
+            }
+        if isinstance(result, tuple) and all(isinstance(item, SendResult) for item in result):
+            return {
+                "type": "send_batch",
+                "results": [AgentContextManager._dispatch_dict(item) for item in result],
             }
         return None
 

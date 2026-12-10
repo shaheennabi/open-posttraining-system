@@ -7,7 +7,7 @@ This folder is the human-readable map of the repository. Its pages explain sourc
 - [index.html](index.html) is the visual article, with system flows, module drawings, and interactive examples.
 - [api-reference.md](api-reference.md) maps important callables to arguments, results, and callers.
 - [architecture-decisions.md](architecture-decisions.md) records code-grounded design choices and limits.
-- [evaluation-and-experiments.md](evaluation-and-experiments.md) traces the evaluation, task-suite, reproducibility, and accelerator-pilot implementation from Stage 12.3 through Stage 16.2.
+- [evaluation-and-experiments.md](evaluation-and-experiments.md) traces the evaluation framework, reproducibility support, and current Kashmir scenario entry point.
 - [folder-inventory.md](folder-inventory.md) links to package and data-folder guides.
 - [substack-part-2.md](substack-part-2.md) is the long-form article draft.
 - [css/](css/README.md) and [js/](js/README.md) explain the page assets.

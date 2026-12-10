@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -63,7 +64,7 @@ class TurnResult:
     agent_turn_count: int
     observation_id: str | None
     action: Action | None
-    dispatch_result: SendResult | ToolResult | None
+    dispatch_result: SendResult | tuple[SendResult, ...] | ToolResult | None
     tool_result: ToolResult | None
     outcome: str
     failure: FailureInfo | None = None
@@ -74,14 +75,9 @@ class TurnResult:
     def to_dict(self, *, include_model_output: bool = False) -> dict[str, Any]:
         dispatch = self.dispatch_result
         if isinstance(dispatch, SendResult):
-            dispatch_data = {
-                "accepted": dispatch.accepted,
-                "message": dispatch.message.to_dict() if dispatch.message else None,
-                "sequence": dispatch.sequence,
-                "reason": dispatch.reason,
-                "duplicate": dispatch.duplicate,
-                "reason_code": dispatch.reason_code,
-            }
+            dispatch_data = _send_result_dict(dispatch)
+        elif isinstance(dispatch, tuple) and all(isinstance(item, SendResult) for item in dispatch):
+            dispatch_data = {"kind": "message_batch", "results": [_send_result_dict(item) for item in dispatch]}
         elif isinstance(dispatch, ToolResult):
             dispatch_data = dispatch.to_dict()
         else:
@@ -119,6 +115,7 @@ class EpisodeResult:
     evaluation_evidence: Mapping[str, Any] | None = None
     evidence_capture_error: str | None = None
     initial_environment_metadata: Mapping[str, Any] | None = None
+    termination_reason: str | None = None
 
     def to_dict(self, *, include_model_output: bool = False) -> dict[str, Any]:
         return {
@@ -141,6 +138,7 @@ class EpisodeResult:
             "ended_at": _timestamp(self.ended_at),
             "evaluation_evidence": dict(self.evaluation_evidence) if self.evaluation_evidence is not None else None,
             "evidence_capture_error": self.evidence_capture_error,
+            "termination_reason": self.termination_reason,
         }
 
 
@@ -191,14 +189,29 @@ class EpisodeOrchestrator:
     def run_episode(
         self,
         episode_id: EpisodeID,
-        schedule: Sequence[str],
+        schedule: Sequence[str] | None = None,
         *,
+        initial_agent_id: str | None = None,
+        max_turns: int | None = None,
         agent_visible_inputs: Mapping[str, Mapping[str, Any]] | None = None,
         communication_enabled: bool = True,
     ) -> EpisodeResult:
-        """Run one finite schedule in order, stopping on the first fatal failure."""
+        """Run a finite schedule, or follow accepted messages from an initial agent."""
         self._validate_episode_id(episode_id)
-        checked_schedule = self._validate_schedule(schedule)
+        dynamic = schedule is None
+        if dynamic:
+            if initial_agent_id is None or not isinstance(initial_agent_id, str) or not initial_agent_id.strip():
+                raise ValueError("initial_agent_id is required when schedule is omitted")
+            self.agent_registry.get(initial_agent_id)
+            if isinstance(max_turns, bool) or not isinstance(max_turns, int) or max_turns < 1:
+                raise ValueError("max_turns must be a positive integer for message-driven execution")
+            if max_turns > self.max_schedule_length:
+                raise ValueError("max_turns exceeds the orchestrator's maximum schedule length")
+            checked_schedule = None
+        else:
+            if initial_agent_id is not None or max_turns is not None:
+                raise ValueError("initial_agent_id and max_turns may only be used without a schedule")
+            checked_schedule = self._validate_schedule(schedule)
         if type(communication_enabled) is not bool:
             raise TypeError("communication_enabled must be a boolean")
         visible_inputs = dict(agent_visible_inputs or {})
@@ -221,6 +234,9 @@ class EpisodeOrchestrator:
         evaluation_evidence = None
         evidence_capture_error = None
         initial_environment_metadata: Mapping[str, Any] = {"initial_state_capture": "unavailable"}
+        termination_reason = None
+        pending_agents = deque([initial_agent_id]) if dynamic else None
+        enqueued_agents = {initial_agent_id} if dynamic else set()
         initialized = False
         tool_registry: ToolRegistry | None = None
         dispatcher: ToolDispatcher | None = None
@@ -256,14 +272,32 @@ class EpisodeOrchestrator:
             failure = self._failure(FailurePhase.INITIALIZATION, exc)
 
         if failure is None:
-            for step_index, agent_id in enumerate(checked_schedule, start=1):
+            scheduled = iter(checked_schedule) if checked_schedule is not None else None
+            step_index = 0
+            while True:
+                if dynamic:
+                    if not pending_agents:
+                        termination_reason = "no_pending_recipients"
+                        break
+                    if step_index >= max_turns:
+                        termination_reason = "turn_budget_reached"
+                        break
+                    agent_id = pending_agents.popleft()
+                    enqueued_agents.discard(agent_id)
+                else:
+                    try:
+                        agent_id = next(scheduled)
+                    except StopIteration:
+                        termination_reason = "schedule_exhausted"
+                        break
+                step_index += 1
                 agent = self.agent_registry.get(agent_id)
                 session = sessions[agent_id]
                 unread = ()
                 observation = None
                 action = None
                 model_call = None
-                dispatch_result: SendResult | ToolResult | None = None
+                dispatch_result: SendResult | tuple[SendResult, ...] | ToolResult | None = None
                 tool_result: ToolResult | None = None
                 context_recorded = False
                 phase = FailurePhase.OBSERVATION
@@ -327,19 +361,26 @@ class EpisodeOrchestrator:
                     if action.action_type == "send_message":
                         phase = FailurePhase.MESSAGE_DISPATCH
                         payload = action.payload
-                        conditions = self.condition_provider(
-                            agent, payload["recipient_id"], episode_id, step_index
-                        ) if self.condition_provider else None
-                        dispatch_result = self.message_board.send(
-                            agent.agent_id,
-                            payload["recipient_id"],
-                            episode_id,
-                            payload["content"],
-                            step_index,
-                            conditions=conditions,
-                            communication_enabled=communication_enabled,
-                        )
-                        outcome = "dispatched" if dispatch_result.accepted else "rejected"
+                        recipients = payload.get("recipient_ids", (payload.get("recipient_id"),))
+                        results = []
+                        for recipient_id in recipients:
+                            conditions = self.condition_provider(
+                                agent, recipient_id, episode_id, step_index
+                            ) if self.condition_provider else None
+                            results.append(self.message_board.send(
+                                agent.agent_id, recipient_id, episode_id, payload["content"], step_index,
+                                conditions=conditions, communication_enabled=communication_enabled,
+                            ))
+                        dispatch_result = results[0] if len(results) == 1 else tuple(results)
+                        accepted = [item for item in results if item.accepted]
+                        outcome = ("dispatched" if len(accepted) == len(results) else
+                                   "partially_dispatched" if accepted else "rejected")
+                        if dynamic:
+                            for item in accepted:
+                                recipient_id = item.message.recipient_id
+                                if recipient_id not in enqueued_agents:
+                                    pending_agents.append(recipient_id)
+                                    enqueued_agents.add(recipient_id)
                     else:
                         phase = FailurePhase.TOOL_DISPATCH
                         assert dispatcher is not None
@@ -357,6 +398,9 @@ class EpisodeOrchestrator:
                         dispatch_result = tool_result
                         pending_results[agent_id].append(tool_result)
                         outcome = "dispatched" if tool_result.success else "failed"
+                        if dynamic and agent_id not in enqueued_agents:
+                            pending_agents.append(agent_id)
+                            enqueued_agents.add(agent_id)
 
                     phase = FailurePhase.CONTEXT
                     context_recorded = True
@@ -402,6 +446,8 @@ class EpisodeOrchestrator:
             if failure is None:
                 for session in sessions.values():
                     if session.session_status in (SessionStatus.READY, SessionStatus.ACTIVE):
+                        if dynamic and session.agent_id in enqueued_agents:
+                            continue
                         session.session_status = SessionStatus.COMPLETED
 
         if initialized:
@@ -449,6 +495,7 @@ class EpisodeOrchestrator:
             evaluation_evidence=evaluation_evidence,
             evidence_capture_error=evidence_capture_error,
             initial_environment_metadata=initial_environment_metadata,
+            termination_reason=termination_reason or ("failed" if failure else None),
         )
 
     def _validate_schedule(self, schedule: Sequence[str]) -> tuple[str, ...]:
@@ -478,6 +525,18 @@ class EpisodeOrchestrator:
         agent_id: str | None = None,
     ) -> FailureInfo:
         return FailureInfo(phase, f"{type(exc).__name__}: {exc}", step_index, agent_id, type(exc).__name__)
+
+
+def _send_result_dict(result: SendResult) -> dict[str, Any]:
+    return {
+        "accepted": result.accepted,
+        "message": result.message.to_dict() if result.message else None,
+        "sequence": result.sequence,
+        "reason": result.reason,
+        "duplicate": result.duplicate,
+        "reason_code": result.reason_code,
+        "attempted_message_id": result.attempted_message_id,
+    }
 
 
 def _timestamp(value: datetime | None) -> str | None:

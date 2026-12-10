@@ -47,13 +47,23 @@ def parse_action_response(response_text: str) -> tuple[str, dict[str, Any]]:
         raise ActionParseError("payload must be a JSON object")
 
     if action_type == "send_message":
-        required_payload = {"recipient_id", "content"}
-        _require_exact_fields(payload, required_payload, "send_message payload")
-        recipient_id = payload["recipient_id"]
-        if not isinstance(recipient_id, str) or not recipient_id.strip():
-            raise ActionParseError("payload.recipient_id must be a non-empty string")
-        if recipient_id != recipient_id.strip():
-            raise ActionParseError("payload.recipient_id must not have surrounding whitespace")
+        if set(payload) == {"recipient_id", "content"}:
+            recipients = (payload["recipient_id"],)
+        elif set(payload) == {"recipient_ids", "content"}:
+            value = payload["recipient_ids"]
+            if not isinstance(value, list) or not value:
+                raise ActionParseError("payload.recipient_ids must be a non-empty array")
+            recipients = tuple(value)
+        else:
+            _require_exact_fields(payload, {"recipient_id", "content"}, "send_message payload")
+            raise AssertionError("unreachable")
+        for recipient_id in recipients:
+            if not isinstance(recipient_id, str) or not recipient_id.strip():
+                raise ActionParseError("message recipient IDs must be non-empty strings")
+            if recipient_id != recipient_id.strip():
+                raise ActionParseError("message recipient IDs must not have surrounding whitespace")
+        if len(set(recipients)) != len(recipients):
+            raise ActionParseError("message recipient IDs must not contain duplicates")
         content = payload["content"]
         if not isinstance(content, str) or not content.strip():
             raise ActionParseError("payload.content must be a non-empty string")

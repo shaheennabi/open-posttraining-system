@@ -26,7 +26,52 @@ from models.tensor_parallel import (
     make_vocab_embedding,
     make_vocab_logits,
 )
-from scripts.kaggle.run_qwen3_4b_evaluation import validate_model_axis_collective
+
+
+def validate_model_axis_collective(mesh):
+    """Check a local two-device model-axis collective in this CPU test process."""
+    expected_spec = P("replica", "model")
+    if dict(mesh.shape) != {"replica": 1, "model": 2}:
+        raise RuntimeError(f"model-axis collective requires mesh (1,2), got {dict(mesh.shape)}")
+    values = jax.device_put(jnp.asarray([[0.0, 1.0]], dtype=jnp.float32), NamedSharding(mesh, expected_spec))
+    if values.shape != (1, 2) or tuple(values.sharding.spec) != tuple(expected_spec):
+        raise RuntimeError(f"collective input has shape {values.shape} and sharding {values.sharding.spec}; "
+                           "expected shape (1,2) with P('replica','model')")
+    input_shards = list(values.addressable_shards)
+    input_by_device = {f"{shard.device.platform}:{shard.device.id}": jax.device_get(shard.data).tolist()
+                       for shard in input_shards}
+    input_local_shapes = {f"{shard.device.platform}:{shard.device.id}": list(shard.data.shape)
+                          for shard in input_shards}
+    if len(input_shards) != 2 or len(input_by_device) != 2:
+        raise RuntimeError(f"collective input did not shard across two distinct devices: {input_by_device}")
+    if any(shape != [1, 1] for shape in input_local_shapes.values()):
+        raise RuntimeError(f"expected a (1,1) input tile on each model device, got {input_local_shapes}")
+    input_values = [part[0][0] for part in input_by_device.values() if len(part) == 1 and len(part[0]) == 1]
+    if sorted(input_values) != [0.0, 1.0]:
+        raise RuntimeError(f"model-axis devices did not receive distinct collective inputs: {input_by_device}")
+    collective = jax.shard_map(lambda shard: jax.lax.psum(shard, "model")[:, 0], mesh=mesh,
+                               in_specs=expected_spec, out_specs=P("replica"), check_vma=False)
+    sums = jax.jit(collective)(values)
+    sums.block_until_ready()
+    observed_array = jax.device_get(sums)
+    observed = observed_array.tolist()
+    output_shards = list(sums.addressable_shards)
+    output_by_device = {f"{shard.device.platform}:{shard.device.id}": jax.device_get(shard.data).tolist()
+                        for shard in output_shards}
+    output_local_shapes = {f"{shard.device.platform}:{shard.device.id}": list(shard.data.shape)
+                           for shard in output_shards}
+    if observed_array.shape != (1,) or observed != [1.0]:
+        raise RuntimeError(f"model-axis collective returned shape {observed_array.shape} value {observed}; expected [1.0]")
+    if (len(output_shards) != 2 or set(output_by_device) != set(input_by_device)
+            or any(shape != [1] for shape in output_local_shapes.values())
+            or any(part != [1.0] for part in output_by_device.values())):
+        raise RuntimeError(f"collective result was not replicated on both model devices: {output_by_device}")
+    return {"collective_input_shape": list(values.shape), "collective_input_sharding": str(values.sharding.spec),
+            "collective_input_local_shapes": input_local_shapes, "collective_input_by_device": input_by_device,
+            "collective_output_shape": list(observed_array.shape),
+            "collective_output_sharding": str(sums.sharding.spec),
+            "collective_output_local_shapes": output_local_shapes, "collective_output_by_device": output_by_device,
+            "collective_model_sum": observed}
 
 
 def sharded_params(mesh, config, source):

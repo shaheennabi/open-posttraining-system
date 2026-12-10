@@ -310,24 +310,27 @@ class EpisodeRecord:
             if item.action is not None and item.action.action_type == "send_message":
                 payload = item.action.payload
                 dispatch_result = item.dispatch_result
-                accepted = bool(getattr(dispatch_result, "accepted", False))
-                delivered = getattr(dispatch_result, "message", None)
-                observed.append(RecordedMessage(
-                    delivered.message_id if isinstance(delivered, Message) else getattr(dispatch_result, "attempted_message_id", None),
-                    item.agent_id,
-                    payload.get("recipient_id", "") if isinstance(payload, Mapping) else "",
-                    item.step_index,
-                    "accepted" if accepted else "rejected",
-                    (
-                        delivered.content if policy.include_message_content and isinstance(delivered, Message)
-                        else payload.get("content") if policy.include_message_content and isinstance(payload, Mapping)
-                        else None
-                    ),
-                    getattr(dispatch_result, "sequence", None),
-                    getattr(dispatch_result, "reason", None),
-                    getattr(dispatch_result, "reason_code", None),
-                    delivered.episode_id if isinstance(delivered, Message) else result.episode_id,
-                ))
+                if isinstance(payload, Mapping):
+                    recipients = payload.get("recipient_ids", (payload.get("recipient_id", ""),))
+                    if isinstance(recipients, str):
+                        recipients = (recipients,)
+                else:
+                    recipients = ("",)
+                results = dispatch_result if isinstance(dispatch_result, tuple) else (dispatch_result,)
+                for recipient_id, send_result in zip(recipients, results):
+                    accepted = bool(getattr(send_result, "accepted", False))
+                    delivered = getattr(send_result, "message", None)
+                    observed.append(RecordedMessage(
+                        delivered.message_id if isinstance(delivered, Message) else getattr(send_result, "attempted_message_id", None),
+                        item.agent_id, recipient_id, item.step_index,
+                        "accepted" if accepted else "rejected",
+                        (delivered.content if policy.include_message_content and isinstance(delivered, Message)
+                         else payload.get("content") if policy.include_message_content and isinstance(payload, Mapping)
+                         else None),
+                        getattr(send_result, "sequence", None), getattr(send_result, "reason", None),
+                        getattr(send_result, "reason_code", None),
+                        delivered.episode_id if isinstance(delivered, Message) else result.episode_id,
+                    ))
 
             turns.append(TurnRecord(
                 step_index=item.step_index,
@@ -459,6 +462,8 @@ def _tool_result_dict(result: Any, include_output: bool) -> dict[str, Any]:
 def _dispatch_dict(result: Any, policy: RecordingPolicy) -> dict[str, Any] | None:
     if result is None:
         return None
+    if isinstance(result, tuple) and all(hasattr(item, "accepted") for item in result):
+        return {"kind": "message_batch", "results": [_dispatch_dict(item, policy) for item in result]}
     if hasattr(result, "accepted"):
         message = getattr(result, "message", None)
         message_data = message.to_dict() if isinstance(message, Message) else None

@@ -169,6 +169,50 @@ def test_messages_and_tool_results_are_private_and_delivered_on_next_scheduled_t
     )
 
 
+def test_message_driven_run_fans_out_to_recipients_and_invokes_each_once():
+    registry = AgentRegistry()
+    registry.register(AgentSpec(
+        "sender", "Sender", AgentKind.MAIN, "sender prompt",
+        CommunicationPermissions(allowed_recipients=("computer", "observer")),
+    ))
+    registry.register(AgentSpec(
+        "computer", "Computer", AgentKind.MAIN, "computer prompt",
+        CommunicationPermissions(allowed_recipients=("sender",)), tool_permissions=("echo",),
+    ))
+    registry.register(AgentSpec(
+        "observer", "Observer", AgentKind.PEOPLE, "observer prompt",
+        CommunicationPermissions(allowed_recipients=("sender",)),
+    ))
+    environment = FakeEnvironment()
+    runtime = FakeRuntime({
+        ("sender", 1): ("send_message", {
+            "recipient_ids": ["computer", "observer"], "content": "parallel notice",
+        }),
+        ("computer", 2): ("send_message", {"recipient_id": "sender", "content": "computer reply"}),
+        ("observer", 3): ("send_message", {"recipient_id": "sender", "content": "observer reply"}),
+        ("sender", 4): ("send_message", {"recipient_id": "computer", "content": "follow up"}),
+    })
+    orchestrator = EpisodeOrchestrator(
+        registry, MessageBoard(registry), runtime, environment, max_schedule_length=4,
+    )
+
+    result = orchestrator.run_episode(
+        "episode-fanout", initial_agent_id="sender", max_turns=4,
+    )
+
+    assert [turn.agent_id for turn in result.turns] == ["sender", "computer", "observer", "sender"]
+    assert [message.content for message in environment.observations[1][3]] == ["parallel notice"]
+    assert [message.content for message in environment.observations[2][3]] == ["parallel notice"]
+    assert [message.content for message in environment.observations[3][3]] == [
+        "computer reply", "observer reply",
+    ]
+    assert len(result.turns[0].dispatch_result) == 2
+    assert all(item.accepted for item in result.turns[0].dispatch_result)
+    assert result.agent_session_states["computer"]["turn_count"] == 1
+    assert result.agent_session_states["observer"]["turn_count"] == 1
+    assert result.termination_reason == "turn_budget_reached"
+
+
 def test_tool_failure_is_preserved_and_reaches_next_turn():
     orchestrator, environment, runtime = make_orchestrator()
     runtime.plans[("computer", 2)] = (

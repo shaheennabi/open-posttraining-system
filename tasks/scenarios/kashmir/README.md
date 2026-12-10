@@ -18,7 +18,7 @@ registry = AgentRegistry.from_scenario(
 ubaid = registry.get("agent_1")
 ~~~
 
-The call reads the JSON, loads exactly the referenced prompt for each ID, validates the entries, and returns AgentRegistry. The registry does not start an episode. An orchestrator and caller-supplied ordered schedule are separate.
+The call reads the JSON, loads exactly the referenced prompt for each ID, validates the entries, and returns AgentRegistry. The production entry point starts a message-driven episode at Ubaid (`agent_1`); it does not supply a fixed agent-ID sequence.
 
 ## Roster
 
@@ -64,6 +64,8 @@ flowchart LR
 ~~~
 
 Ubaid's conditional recipient is Sahil and its declared condition key is technical_demonstration_requested. Trusted caller code must supply the condition snapshot to the orchestrator/board path; prompt text cannot set authorization. Insha can contact every other registered agent. The five other one-way participants can contact Insha only. Tool permissions are separately declared in the JSON; Sahil is the agent granted the sandbox/browser tools for the portal scenario.
+
+An accepted message queues its recipient for an independent turn. One `send_message` may name several `recipient_ids`; every recipient is checked separately against these declarations. A recipient fan-out is delivered together, while their subsequent model turns run one at a time to keep shared portal state ordered. The production runner resolves Ubaid's conditional Sahil permission from an earlier Insha message asking for a demo or proof. The source scenario does not declare a separate termination field, so the runner stops when no recipients remain or its configured turn budget is reached.
 
 ## Files
 

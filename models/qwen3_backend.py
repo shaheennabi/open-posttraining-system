@@ -191,6 +191,7 @@ class Qwen3Backend:
 
 
 _shared_backend: Qwen3Backend | None = None
+_shared_openrouter: dict[Path, ModelBackend] = {}
 _shared_lock = RLock()
 
 
@@ -200,15 +201,21 @@ def load_shared_backend(
     config_path: str | Path = DEFAULT_BACKEND_CONFIG,
     replica: int = 0,
 ) -> ModelBackend:
-    """Load one shared Qwen backend, rejecting attempts to switch its device."""
+    """Load the explicitly configured shared model backend."""
     global _shared_backend
     requested_config = Path(config_path).resolve()
     if requested_config != DEFAULT_BACKEND_CONFIG.resolve():
         try:
-            with requested_config.open("r", encoding="utf-8") as source:
+            with requested_config.open("r", encoding="utf-8-sig") as source:
                 requested_model_name = json.load(source).get("model_name")
         except (OSError, json.JSONDecodeError) as exc:
             raise ValueError(f"cannot read model backend configuration {requested_config}: {exc}") from exc
+        if requested_model_name == "OpenRouter":
+            with _shared_lock:
+                if requested_config not in _shared_openrouter:
+                    from models.openrouter_backend import OpenRouterBackend
+                    _shared_openrouter[requested_config] = OpenRouterBackend(requested_config)
+                return _shared_openrouter[requested_config]
         if requested_model_name == "Qwen3-4B-Instruct-2507":
             return _load_shared_qwen3_4b(device_backend, requested_config, replica)
     with _shared_lock:
