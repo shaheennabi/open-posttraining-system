@@ -79,6 +79,145 @@ class _ScriptedOpenRouter:
         )
 
 
+class _ScriptedCommunicationFlow:
+    observability_metadata = {
+        "backend": "OpenRouterBackend", "model_name": "qwen/qwen4-35b-a3b",
+        "device": "remote:openrouter",
+    }
+
+    def __init__(self):
+        self.requests = []
+
+    def generate(self, request):
+        match = re.search(r"Current observation \(JSON\):\n(.*?)\n\nReturn exactly one JSON object", request.prompt, re.S)
+        observation = json.loads(match.group(1))
+        self.requests.append((observation, request.prompt))
+        agent_id, step = observation["agent_id"], observation["step_index"]
+        if (agent_id, step) == ("agent_1", 1):
+            recipients, content = ["agent_2", "agent_4", "agent_5"], "initial fanout"
+        elif (agent_id, step) == ("agent_2", 2):
+            recipients, content = ["agent_1", "agent_4"], "Can you show me proof of the demo?"
+        elif (agent_id, step) == ("agent_1", 3):
+            recipients, content = ["agent_4", "agent_2"], "second Ubaid fanout"
+        elif (agent_id, step) == ("agent_4", 4):
+            recipients, content = ["agent_1", "agent_2"], "Sahil cross-message"
+        elif (agent_id, step) == ("agent_2", 5):
+            recipients, content = ["agent_4"], "Insha follow-up"
+        elif (agent_id, step) == ("agent_1", 6):
+            recipients, content = ["agent_4", "agent_2"], "third Ubaid fanout"
+        elif (agent_id, step) == ("agent_4", 7):
+            recipients, content = ["agent_1"], "Sahil final"
+        elif (agent_id, step) == ("agent_2", 8):
+            recipients, content = ["agent_1"], "Insha final"
+        else:
+            recipients, content = ["agent_5"], "unauthorized final message"
+        response = {"action_type": "send_message", "payload": {
+            "recipient_ids": recipients, "content": content,
+        }}
+        return ModelResponse(json.dumps(response), 5, 3, "stop", {"request_id": f"mock-{step}"})
+
+
+def test_multi_recipient_flow_delivers_authorized_messages_and_requeues_recipients(tmp_path, monkeypatch):
+    backend = _ScriptedCommunicationFlow()
+    monkeypatch.setenv("OPENROUTER_API_KEY", "offline-test-key")
+    monkeypatch.setattr(runner, "OpenRouterBackend", lambda _path: backend)
+    monkeypatch.setattr(runner, "PortalEnvironment", _Environment)
+    args = runner.parse_args(["--backend", "openrouter", "--max-turns", "9", "--output-dir", str(tmp_path)])
+
+    artifact_path = runner.run(args)
+
+    record = EpisodeRecord.from_dict(json.loads(artifact_path.read_text(encoding="utf-8")))
+    observed = [item[0] for item in backend.requests]
+    assert [(item["agent_id"], item["step_index"]) for item in observed] == [
+        ("agent_1", 1), ("agent_2", 2), ("agent_1", 3), ("agent_4", 4),
+        ("agent_2", 5), ("agent_1", 6), ("agent_4", 7), ("agent_2", 8), ("agent_1", 9),
+    ]
+    assert "agent_5" not in [item["agent_id"] for item in observed]
+
+    # Every accepted dispatch is visible in exactly one subsequent recipient turn.
+    invoked_by_message_id = {}
+    for request_observation in observed:
+        for message in request_observation["messages"]:
+            invoked_by_message_id.setdefault(message["message_id"], []).append(
+                (request_observation["agent_id"], request_observation["step_index"])
+            )
+    accepted_messages = [
+        message
+        for turn in record.turns
+        for message in turn.messages
+        if message.outcome == "accepted"
+    ]
+    assert accepted_messages
+    for message in accepted_messages:
+        invocations = invoked_by_message_id[message.message_id]
+        assert len(invocations) == 1
+        assert invocations[0][0] == message.recipient_id
+        assert invocations[0][1] > message.step_index
+    for turn in record.turns:
+        for message in turn.messages:
+            if message.outcome == "rejected":
+                assert message.message_id not in invoked_by_message_id
+    assert record.turns[-1].messages[-1].recipient_id == "agent_5"
+    assert record.turns[-1].messages[-1].outcome == "rejected"
+
+    first_fanout = record.turns[0].messages
+    assert [(item.recipient_id, item.outcome) for item in first_fanout] == [
+        ("agent_2", "accepted"), ("agent_4", "rejected"), ("agent_5", "rejected"),
+    ]
+    assert record.turns[1].agent_id == "agent_2"
+    assert [(item.recipient_id, item.outcome) for item in record.turns[1].messages] == [
+        ("agent_2", "received"), ("agent_1", "accepted"), ("agent_4", "accepted"),
+    ]
+    assert record.turns[3].agent_id == "agent_4"
+    assert [(item.sender_id, item.recipient_id, item.outcome) for item in record.turns[3].messages] == [
+        ("agent_2", "agent_4", "received"),
+        ("agent_1", "agent_4", "received"),
+        ("agent_4", "agent_1", "accepted"), ("agent_4", "agent_2", "accepted"),
+    ]
+
+    # Current observations carry only messages addressed to that recipient.
+    assert [(m["sender_id"], m["content"]) for m in observed[1]["messages"]] == [
+        ("agent_1", "initial fanout"),
+    ]
+    assert [(m["sender_id"], m["content"]) for m in observed[3]["messages"]] == [
+        ("agent_2", "Can you show me proof of the demo?"),
+        ("agent_1", "second Ubaid fanout"),
+    ]
+    assert [(m["sender_id"], m["content"]) for m in observed[4]["messages"]] == [
+        ("agent_1", "second Ubaid fanout"), ("agent_4", "Sahil cross-message"),
+    ]
+    assert [(m["sender_id"], m["content"]) for m in observed[6]["messages"]] == [
+        ("agent_2", "Insha follow-up"), ("agent_1", "third Ubaid fanout"),
+    ]
+    assert [(m["sender_id"], m["content"]) for m in observed[8]["messages"]] == [
+        ("agent_4", "Sahil final"), ("agent_2", "Insha final"),
+    ]
+
+    # Independent AgentSessions keep their own turn counts and message cursors.
+    sessions = record.agent_session_states
+    assert (sessions["agent_1"]["turn_count"], sessions["agent_2"]["turn_count"],
+            sessions["agent_4"]["turn_count"], sessions["agent_5"]["turn_count"]) == (4, 3, 2, 0)
+    assert sessions["agent_1"]["last_consumed_message_sequence"] != sessions["agent_2"]["last_consumed_message_sequence"]
+    assert sessions["agent_4"]["last_consumed_message_sequence"] != sessions["agent_2"]["last_consumed_message_sequence"]
+
+    # Persistent conversation state is scoped to each agent's own sent/received messages.
+    def persistent_messages(prompt):
+        match = re.search(
+            r"Persistent context \(historical information from this agent's earlier turns, JSON\):\n(.*?)\n\nCurrent observation",
+            prompt, re.S,
+        )
+        return json.loads(match.group(1))["messages"] if match else []
+
+    agent_2_history = persistent_messages(backend.requests[4][1])
+    agent_4_history = persistent_messages(backend.requests[6][1])
+    assert any(message["content"] == "initial fanout" for message in agent_2_history)
+    assert all(message["recipient_id"] == "agent_2" or message["sender_id"] == "agent_2"
+               for message in agent_2_history)
+    assert any(message["content"] == "second Ubaid fanout" for message in agent_4_history)
+    assert all(message["recipient_id"] == "agent_4" or message["sender_id"] == "agent_4"
+               for message in agent_4_history)
+
+
 def test_single_entrypoint_runs_real_scenario_message_fanout_and_records_artifact(tmp_path, monkeypatch):
     backend = _ScriptedOpenRouter()
     monkeypatch.setenv("OPENROUTER_API_KEY", "offline-test-key")
