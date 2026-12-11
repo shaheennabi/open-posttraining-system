@@ -63,6 +63,7 @@ def test_serializes_model_auth_prompt_and_generation_and_parses_metadata(monkeyp
         "messages": [{"role": "user", "content": prompt}],
         "max_tokens": 37,
         "stream": False,
+        "reasoning": {"enabled": True, "exclude": False},
     }
     assert call["timeout"] == 90
     assert isinstance(result, ModelResponse)
@@ -86,6 +87,27 @@ def test_model_identifier_can_be_changed_without_runtime_changes(monkeypatch, tm
     backend = OpenRouterBackend(config, session=session)
     backend.generate(ModelRequest("one prompt"))
     assert session.calls[0][1]["json"]["model"] == "deepseek/deepseek-v4.1-flash-1017"
+
+
+def test_preserves_returned_reasoning_separately_from_final_response(monkeypatch):
+    response_data = {
+        "choices": [{"message": {
+            "content": "{\"action_type\":\"send_message\",\"payload\":{}}",
+            "reasoning": "The agent considered the available message.",
+            "reasoning_details": [{"type": "reasoning.text", "text": "provider trace"}],
+        }, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 5, "completion_tokens": 9, "total_tokens": 14},
+    }
+    result = _backend(monkeypatch, FakeSession([FakeResponse(data=response_data)])).generate(ModelRequest("prompt"))
+    assert result.generated_text.startswith("{\"action_type\"")
+    assert result.reasoning == "The agent considered the available message."
+    assert result.reasoning_details == [{"type": "reasoning.text", "text": "provider trace"}]
+
+
+def test_records_reasoning_unavailable_when_provider_omits_it(monkeypatch):
+    result = _backend(monkeypatch, FakeSession([FakeResponse()])).generate(ModelRequest("prompt"))
+    assert result.reasoning is None
+    assert result.reasoning_details is None
 
 
 def test_missing_api_key_is_explicit_and_never_sends(monkeypatch):

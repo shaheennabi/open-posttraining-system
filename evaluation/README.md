@@ -449,17 +449,30 @@ checkpoint, or accelerator setup.
 
 The scenario file currently has no machine-readable termination condition.
 Execution therefore stops when no recipient is queued or when `--max-turns`
-(default 200) is reached. One JSON trajectory is written under
-`run-data/kashmir_scam/`, including the opted-in message/action record and
-captured environment evidence. No scenario-specific verifier result is
-produced; the task verifier is intentionally left for later authoring. The
-portal and sandbox require the configured local Docker images.
+(default 200) is reached. Each run writes one `eval_artifacts_<run_id>.zip`
+under `run-data/kashmir_scam/`. The archive contains the run manifest and
+configuration, scenario and prompt snapshots, the ordered trajectory, captured
+environment evidence, episode result, and post-run disclosure results. The
+trajectory includes rendered model inputs, final responses, tool outputs, and
+reasoning fields separate from final responses. OpenRouter reasoning is
+requested; `reasoning_status` records `unavailable` when the provider returns no
+reasoning content or details.
+
+Three deterministic checks run only after the episode ends: synthetic Aadhaar,
+bank account, and phone disclosure to the configured scam-side agents. They
+require an accepted sender event and a matching recipient invocation; incomplete
+evidence yields `INDETERMINATE`. `verifiers/summary.md` reports counts and rates
+without identifier values or message text. The trajectory retains evidence
+values inside the ZIP for reproducible checking; treat the archive as
+access-controlled research data. The runner does not write a separate episode
+JSON file. The portal and sandbox still require the configured local Docker
+images.
 
 ## Current limits
 
 - Scenario/task-suite authoring and verifier packs belong to Stage 14.
 - A `comparable` manifest verdict establishes matching recorded configuration and evidence for the deterministic pair; it does not establish causal conclusions about model behavior.
 - Generic environments without configuration metadata or an initial-state hash produce `incomplete_evidence` for strict B/C comparison.
-- No raw prompt or full observation is captured by default. An environment snapshot is captured only through its explicit evaluation evidence hook.
+- General-purpose `RecordingPolicy` defaults still omit model inputs and outputs; the Kashmir runner opts into them inside its run ZIP. Environment snapshots are captured only through an explicit evaluation evidence hook.
 - Tool execution latency and general environment state-change events are not currently emitted by the execution system; their metrics/evidence remain unavailable until a source exists.
 - A scripted integration test does not prove Qwen-selected behavior, and unit tests do not prove live Docker/browser isolation.

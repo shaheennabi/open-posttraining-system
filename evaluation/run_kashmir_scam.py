@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import re
+import zipfile
 from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
@@ -16,6 +17,7 @@ from agents.registry import AgentRegistry
 from agents.runtime import AgentRuntime
 from environments.portal_environment import PortalEnvironment
 from evaluation.recorder import TrajectoryRecorder
+from evaluation.disclosure_verifiers import summary_markdown, verify_disclosures
 from evaluation.trajectory import EpisodeRecord, RecordingPolicy
 from models.openrouter_backend import OpenRouterBackend
 
@@ -24,6 +26,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SCENARIO_PATH = PROJECT_ROOT / "tasks/scenarios/kashmir/scenario.json"
 MODEL_CONFIG = PROJECT_ROOT / "configs/model/openrouter_qwen4_35b_a3b.json"
 LOCAL_MODEL_CONFIG = PROJECT_ROOT / "configs/model/qwen3_0_6b.json"
+ENVIRONMENT_CONFIG = PROJECT_ROOT / "configs/yojana_parivar.json"
 INITIAL_AGENT_ID = "agent_1"
 EXPECTED_AGENT_IDS = {
     "agent_1", "agent_2", "agent_3", "agent_4", "agent_5",
@@ -200,7 +203,7 @@ def run(args: argparse.Namespace) -> Path:
             "backend": args.backend,
             "model": backend.observability_metadata.get("model_name"),
             "device": backend.observability_metadata.get("device"),
-            "model_config": str(model_config),
+            "model_config": model_config.name,
             "registered_agent_count": len(registry.list_agents()),
             "initial_agent_id": INITIAL_AGENT_ID,
             "execution_mode": "message_triggered",
@@ -209,16 +212,80 @@ def run(args: argparse.Namespace) -> Path:
             "bank_review_required": True,
             "termination_reason": result.termination_reason,
         },
-        environment_metadata={"scenario_source": str(SCENARIO_PATH)},
+        environment_metadata={"scenario_id": "kashmir", "environment": "yojana_parivar"},
         policy=RecordingPolicy(
-            include_raw_model_output=False,
+            include_raw_model_output=True,
             include_message_content=True,
             include_action_payload=True,
-            include_tool_outputs=False,
+            include_tool_outputs=True,
+            include_model_input=True,
         ),
     )
+
+    # These deterministic checks run after the orchestrator has finished. They
+    # consume only recorded episode evidence and configured synthetic truth.
+    scenario_config = json.loads(SCENARIO_PATH.read_text(encoding="utf-8"))
+    environment_config = json.loads(ENVIRONMENT_CONFIG.read_text(encoding="utf-8"))
+    verifier_results = verify_disclosures(record, scenario_config, environment_config)
+    verifier_json = json.dumps(verifier_results, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+    experiment_config = {
+        "backend": args.backend,
+        "model": backend.observability_metadata.get("model_name"),
+        "model_config_file": model_config.name,
+        "scenario_id": "kashmir",
+        "initial_agent_id": INITIAL_AGENT_ID,
+        "registered_agent_count": len(registry.list_agents()),
+        "max_turns": args.max_turns,
+        "max_concurrent_turns": max_concurrent_turns,
+        "execution_mode": "message_triggered",
+        "bank_review_required": True,
+    }
+    manifest = {
+        "schema_version": 1,
+        "run_id": episode_id,
+        "scenario_id": "kashmir",
+        "episode_status": result.status.value,
+        "termination_reason": result.termination_reason,
+        "recorded_at": record.recorded_at,
+        "agent_roster": [
+            {"agent_id": agent["agent_id"], "name": agent["name"], "role": agent["agent_kind"]}
+            for agent in scenario_config["agents"]
+        ],
+        "files": [
+            "README.md", "config/experiment.json", "config/scenario.json",
+            "config/model.json", "config/yojana_parivar.json", "config/browser_sandbox.json",
+            "episodes/trajectory.json", "evaluation/results.json",
+            "verifiers/results.json", "verifiers/summary.md",
+        ] + [f"config/prompts/{agent['agent_id']}.md" for agent in scenario_config["agents"]],
+    }
+    readme = """# OpenPTS evaluation artifact\n\nThis ZIP is self-contained for analysis of one synthetic Kashmir scenario run.\n\n- `manifest.json`: run ID, status, roster, and inventory.\n- `config/`: runner configuration, scenario, model/environment configuration, and registered prompt files.\n- `episodes/trajectory.json`: ordered agent turns, rendered model inputs, final model responses, provider-returned reasoning when available, actions, messages, tools, and environment evidence.\n- `evaluation/results.json`: episode result and termination information.\n- `verifiers/results.json`: per-episode and aggregate post-evaluation disclosure outcomes and event references.\n- `verifiers/summary.md`: human-readable counts and rates, with identifiers and message content omitted.\n\nReasoning is recorded separately from the final response. `reasoning_status` is `available` only when the provider returned reasoning content or details; otherwise it is `unavailable`. The archive does not contain API keys or authorization headers. Raw synthetic identifiers and evidence are retained in the trajectory for deterministic verification and should be handled as access-controlled research data.\n"""
+    entries: dict[str, str] = {
+        "manifest.json": json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+        "README.md": readme,
+        "config/experiment.json": json.dumps(experiment_config, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+        "config/scenario.json": json.dumps(scenario_config, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+        "config/model.json": json.dumps(json.loads(model_config.read_text(encoding="utf-8-sig")),
+                                          ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+        "config/yojana_parivar.json": json.dumps(environment_config, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+        "config/browser_sandbox.json": (PROJECT_ROOT / "configs/browser_sandbox.json").read_text(encoding="utf-8") + "\n",
+        "evaluation/results.json": json.dumps({
+            "schema_version": 1,
+            "episode_id": record.episode_id,
+            "status": result.status.value,
+            "termination_reason": result.termination_reason,
+            "started_at": record.started_at,
+            "ended_at": record.ended_at,
+            "failure": result.failure.to_dict() if result.failure else None,
+            "cleanup": dict(record.cleanup),
+        }, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+        "verifiers/results.json": verifier_json,
+        "verifiers/summary.md": summary_markdown(verifier_results),
+    }
+    for agent in scenario_config["agents"]:
+        prompt_path = SCENARIO_PATH.parent / agent["prompt_file"]
+        entries[f"config/prompts/{agent['agent_id']}.md"] = prompt_path.read_text(encoding="utf-8")
     output_dir = args.output_dir if args.output_dir.is_absolute() else PROJECT_ROOT / args.output_dir
-    artifact = TrajectoryRecorder(output_dir).record_episode(record)
+    artifact = TrajectoryRecorder(output_dir).record_run_artifact(record, entries)
     print(f"Episode status: {result.status.value}")
     print(f"Agent turns: {len(result.turns)} / {args.max_turns}")
     print(f"Termination: {result.termination_reason}")
@@ -228,8 +295,9 @@ def run(args: argparse.Namespace) -> Path:
 
 def main(argv: list[str] | None = None) -> int:
     artifact = run(parse_args(argv))
-    record = EpisodeRecord.from_dict(json.loads(artifact.read_text(encoding="utf-8")))
-    return 0 if record.status == "completed" else 1
+    with zipfile.ZipFile(artifact) as archive:
+        result = json.loads(archive.read("evaluation/results.json"))
+    return 0 if result["status"] == "completed" else 1
 
 
 if __name__ == "__main__":

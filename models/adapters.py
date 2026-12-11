@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+import json
 import math
 from types import MappingProxyType
 from typing import Protocol, TypeAlias
@@ -48,6 +49,8 @@ class ModelResponse:
     output_tokens: int
     finish_reason: str
     metadata: Mapping[str, MetadataValue] = field(default_factory=dict)
+    reasoning: str | None = None
+    reasoning_details: object | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.generated_text, str):
@@ -58,6 +61,13 @@ class ModelResponse:
                 raise ValueError(f"{name} must be a nonnegative integer")
         if not isinstance(self.finish_reason, str) or not self.finish_reason:
             raise ValueError("finish_reason must be a non-empty string")
+        if self.reasoning is not None and not isinstance(self.reasoning, str):
+            raise ValueError("reasoning must be a string or None")
+        if self.reasoning_details is not None:
+            try:
+                json.dumps(self.reasoning_details, ensure_ascii=False, allow_nan=False)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("reasoning_details must contain JSON-compatible values") from exc
         metadata = dict(self.metadata)
         if any(not isinstance(key, str) or not isinstance(value, (str, int, float, bool, type(None)))
                for key, value in metadata.items()):
@@ -88,6 +98,12 @@ class ModelCallRecord:
     request_id: str | None = None
     total_tokens: int | None = None
     served_model: str | None = None
+    model_input: str | None = None
+    generation_config: Mapping[str, object] | None = None
+    response_metadata: Mapping[str, object] | None = None
+    reasoning_status: str = "unavailable"
+    reasoning: str | None = None
+    reasoning_details: object | None = None
 
     def __post_init__(self) -> None:
         if self.request_status not in {"succeeded", "failed"}:
@@ -96,6 +112,8 @@ class ModelCallRecord:
             raise ValueError("parse_status must be not_run, passed, or failed")
         if self.validation_status not in {"not_run", "passed", "failed"}:
             raise ValueError("validation_status must be not_run, passed, or failed")
+        if self.reasoning_status not in {"available", "unavailable"}:
+            raise ValueError("reasoning_status must be available or unavailable")
         for name in ("input_tokens", "output_tokens", "total_tokens"):
             value = getattr(self, name)
             if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
@@ -111,12 +129,28 @@ class ModelCallRecord:
             "backend", "model_name", "device", "requested_device", "finish_reason", "action_type",
             "provider", "request_id", "served_model",
             "error_type", "error_message", "raw_generated_text",
+            "model_input", "reasoning",
         ):
             value = getattr(self, name)
             if value is not None and not isinstance(value, str):
                 raise ValueError(f"{name} must be a string or None")
+        for name in ("generation_config", "response_metadata"):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            try:
+                config = json.loads(json.dumps(dict(value), ensure_ascii=False, allow_nan=False))
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{name} must contain JSON-compatible values") from exc
+            object.__setattr__(self, name, MappingProxyType(config))
+        if self.reasoning_details is not None:
+            try:
+                details = json.loads(json.dumps(self.reasoning_details, ensure_ascii=False, allow_nan=False))
+            except (TypeError, ValueError) as exc:
+                raise ValueError("reasoning_details must contain JSON-compatible values") from exc
+            object.__setattr__(self, "reasoning_details", details)
 
-    def to_dict(self, *, include_raw_output: bool = False) -> dict[str, object]:
+    def to_dict(self, *, include_raw_output: bool = False, include_model_input: bool = False) -> dict[str, object]:
         result = {
             "request_status": self.request_status,
             "backend": self.backend,
@@ -136,9 +170,16 @@ class ModelCallRecord:
             "request_id": self.request_id,
             "total_tokens": self.total_tokens,
             "served_model": self.served_model,
+            "generation_config": dict(self.generation_config) if self.generation_config is not None else None,
+            "response_metadata": dict(self.response_metadata) if self.response_metadata is not None else None,
+            "reasoning_status": self.reasoning_status,
+            "reasoning": self.reasoning,
+            "reasoning_details": self.reasoning_details,
         }
         if include_raw_output:
             result["raw_generated_text"] = self.raw_generated_text
+        if include_model_input:
+            result["model_input"] = self.model_input
         return result
 
 

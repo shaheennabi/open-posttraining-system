@@ -59,11 +59,13 @@ class RecordingPolicy:
     include_message_content: bool = False
     include_action_payload: bool = False
     include_tool_outputs: bool = False
+    include_model_input: bool = False
 
     def __post_init__(self) -> None:
         for name in (
             "include_raw_model_output", "include_message_content",
             "include_action_payload", "include_tool_outputs",
+            "include_model_input",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a boolean")
@@ -74,6 +76,7 @@ class RecordingPolicy:
             "include_message_content": self.include_message_content,
             "include_action_payload": self.include_action_payload,
             "include_tool_outputs": self.include_tool_outputs,
+            "include_model_input": self.include_model_input,
         }
 
 
@@ -264,7 +267,10 @@ class EpisodeRecord:
         devices: set[str] = set()
         tool_sources: dict[int, tuple[int, str | None]] = {}
         for item in result.turns:
-            model_call = item.model_call.to_dict(include_raw_output=policy.include_raw_model_output) \
+            model_call = item.model_call.to_dict(
+                include_raw_output=policy.include_raw_model_output,
+                include_model_input=policy.include_model_input,
+            ) \
                 if item.model_call else None
             if model_call:
                 if model_call.get("backend"):

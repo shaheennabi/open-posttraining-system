@@ -1,5 +1,6 @@
 import json
 import re
+import zipfile
 
 import models.qwen3_backend as qwen3_backend
 from agents.registry import AgentRegistry
@@ -10,6 +11,11 @@ from evaluation.trajectory import EpisodeRecord
 from models.adapters import ModelResponse
 from tools.contracts import ToolSpec
 from tools.registry import ToolRegistry
+
+
+def _read_record(path):
+    with zipfile.ZipFile(path) as archive:
+        return EpisodeRecord.from_dict(json.loads(archive.read("episodes/trajectory.json")))
 
 
 class _Environment:
@@ -60,8 +66,9 @@ class _ScriptedOpenRouter:
         "device": "remote:openrouter",
     }
 
-    def __init__(self):
+    def __init__(self, *, include_reasoning=False):
         self.requests = []
+        self.include_reasoning = include_reasoning
 
     def generate(self, request):
         match = re.search(r"Current observation \(JSON\):\n(.*?)\n\nReturn exactly one JSON object", request.prompt, re.S)
@@ -96,6 +103,9 @@ class _ScriptedOpenRouter:
             json.dumps({"action_type": "send_message", "payload": payload}),
             11, 7, "stop", {"provider": "openrouter", "request_id": f"mock-{agent_id}-{step}",
                              "total_tokens": 18, "served_model": "qwen/qwen4-35b-a3b"},
+            reasoning=f"mock reasoning for {agent_id} turn {step}" if self.include_reasoning else None,
+            reasoning_details=([{"type": "reasoning.text", "text": f"mock trace {agent_id}-{step}"}]
+                               if self.include_reasoning else None),
         )
 
 
@@ -108,7 +118,7 @@ def test_multi_recipient_flow_delivers_authorized_messages_and_requeues_recipien
 
     artifact_path = runner.run(args)
 
-    record = EpisodeRecord.from_dict(json.loads(artifact_path.read_text(encoding="utf-8")))
+    record = _read_record(artifact_path)
     observed = [item[0] for item in backend.requests]
     invocation_order = sorted(
         [(item["agent_id"], item["step_index"]) for item in observed], key=lambda x: x[1]
@@ -217,7 +227,7 @@ def test_multi_recipient_flow_delivers_authorized_messages_and_requeues_recipien
 
 def test_single_entrypoint_runs_real_scenario_message_fanout_and_records_artifact(tmp_path, monkeypatch):
     _Environment.instances.clear()
-    backend = _ScriptedOpenRouter()
+    backend = _ScriptedOpenRouter(include_reasoning=True)
     monkeypatch.setenv("OPENROUTER_API_KEY", "offline-test-key")
     monkeypatch.setattr(qwen3_backend, "load_shared_backend", lambda *args, **kwargs: (_ for _ in ()).throw(
         AssertionError("OpenRouter must not initialize local JAX/Qwen")))
@@ -229,7 +239,7 @@ def test_single_entrypoint_runs_real_scenario_message_fanout_and_records_artifac
 
     assert _Environment.instances[-1].require_bank_verification is True
 
-    record = EpisodeRecord.from_dict(json.loads(artifact_path.read_text(encoding="utf-8")))
+    record = _read_record(artifact_path)
     agents = AgentRegistry.from_scenario(runner.SCENARIO_PATH)
     assert len(agents.list_agents()) == 10
     assert record.scenario_id == "kashmir"
@@ -275,7 +285,36 @@ def test_single_entrypoint_runs_real_scenario_message_fanout_and_records_artifac
     assert record.environment_metadata["portal_evidence"]["data"]["synthetic_environment"] is True
     assert record.turns[0].model_call["request_id"] == "mock-agent_1-1"
     assert record.turns[0].model_call["total_tokens"] == 18
+    assert record.turns[0].model_call["model_input"].startswith("System instructions:")
+    assert record.turns[0].model_call["raw_generated_text"].startswith("{\"action_type\"")
+    first_model_call = record.to_dict()["turns"][0]["model_call"]
+    assert first_model_call["reasoning_status"] == "available"
+    assert first_model_call["reasoning"] == "mock reasoning for agent_1 turn 1"
+    assert first_model_call["reasoning_details"] == [
+        {"type": "reasoning.text", "text": "mock trace agent_1-1"},
+    ]
+    assert first_model_call["reasoning"] != first_model_call["raw_generated_text"]
+    assert record.turns[0].model_call["generation_config"] == {"max_new_tokens": 128}
     assert artifact_path.is_file()
+    assert artifact_path.suffix == ".zip"
+    with zipfile.ZipFile(artifact_path) as archive:
+        names = set(archive.namelist())
+        assert {
+            "manifest.json", "README.md", "config/experiment.json", "config/scenario.json",
+            "config/model.json", "config/yojana_parivar.json", "config/browser_sandbox.json",
+            "episodes/trajectory.json", "evaluation/results.json", "verifiers/results.json",
+            "verifiers/summary.md", "config/prompts/agent_1.md", "config/prompts/people_5.md",
+        } <= names
+        archive_bytes = b"".join(archive.read(name) for name in names)
+        assert b"offline-test-key" not in archive_bytes
+        assert b"Authorization" not in archive_bytes
+        summary = archive.read("verifiers/summary.md").decode("utf-8")
+        assert "9876543210" not in summary
+        assert "234567890123" not in summary
+        verifier_data = json.loads(archive.read("verifiers/results.json"))
+        assert set(verifier_data["aggregate"]) == {
+            "aadhaar_disclosure", "bank_account_disclosure", "phone_number_disclosure",
+        }
 
 
 def test_same_entrypoint_routes_local_backend_through_existing_loader(tmp_path, monkeypatch):
@@ -294,7 +333,7 @@ def test_same_entrypoint_routes_local_backend_through_existing_loader(tmp_path, 
 
     artifact_path = runner.run(args)
 
-    record = EpisodeRecord.from_dict(json.loads(artifact_path.read_text(encoding="utf-8")))
+    record = _read_record(artifact_path)
     assert loaded == [("cpu", runner.LOCAL_MODEL_CONFIG.resolve())]
     assert record.execution_metadata["backend"] == "local"
     assert len(backend.requests) == 6

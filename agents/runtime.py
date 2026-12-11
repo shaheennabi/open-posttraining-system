@@ -130,6 +130,8 @@ class AgentRuntime:
                 latency_seconds=perf_counter() - started,
                 error_type=type(exc).__name__,
                 error_message=str(exc),
+                model_input=request.prompt,
+                generation_config={"max_new_tokens": request.generation.max_new_tokens},
             )
             raise
         latency = perf_counter() - started
@@ -142,6 +144,8 @@ class AgentRuntime:
                 latency_seconds=latency,
                 error_type=type(exc).__name__,
                 error_message=str(exc),
+                model_input=request.prompt,
+                generation_config={"max_new_tokens": request.generation.max_new_tokens},
             )
             raise exc
 
@@ -162,6 +166,14 @@ class AgentRuntime:
                           and not isinstance(metadata.get("total_tokens"), bool) else None),
             served_model=_metadata_string(metadata.get("served_model")),
             raw_generated_text=response.generated_text,
+            model_input=request.prompt,
+            generation_config={"max_new_tokens": request.generation.max_new_tokens},
+            response_metadata=dict(response.metadata),
+            reasoning_status=("available" if bool(response.reasoning and response.reasoning.strip())
+                              or bool(response.reasoning_details)
+                              else "unavailable"),
+            reasoning=response.reasoning,
+            reasoning_details=response.reasoning_details,
         )
 
         try:

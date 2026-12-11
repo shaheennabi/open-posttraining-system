@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from collections.abc import Mapping
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from evaluation.trajectory import EpisodeRecord
 
@@ -57,6 +59,52 @@ class TrajectoryRecorder:
             raise FileExistsError(f"episode {record.episode_id!r} is already recorded") from exc
         except OSError as exc:
             raise TrajectoryStorageError(f"could not persist episode {record.episode_id!r}: {exc}") from exc
+        finally:
+            if temporary_path is not None:
+                try:
+                    temporary_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def record_run_artifact(self, record: EpisodeRecord, entries: Mapping[str, bytes | str]) -> Path:
+        """Write the episode and supplied run evidence into one self-contained ZIP."""
+        if not isinstance(record, EpisodeRecord):
+            raise TypeError("record must be an EpisodeRecord")
+        if not isinstance(entries, Mapping):
+            raise TypeError("entries must be a mapping of relative paths to bytes or text")
+        path = self.output_dir / f"eval_artifacts_{record.episode_id}.zip"
+        payloads: dict[str, bytes] = {
+            "episodes/trajectory.json": json.dumps(
+                record.to_dict(), ensure_ascii=False, allow_nan=False, sort_keys=True, indent=2,
+            ).encode("utf-8") + b"\n"
+        }
+        for name, value in entries.items():
+            entry_path = Path(name) if isinstance(name, str) else Path(".")
+            if (not isinstance(name, str) or not name.strip() or entry_path.is_absolute()
+                    or entry_path.drive or name.startswith(("/", "\\")) or "\\" in name
+                    or ".." in entry_path.parts or name in payloads):
+                raise ValueError("artifact entries require unique safe relative paths")
+            if not isinstance(value, (bytes, str)):
+                raise TypeError("artifact entry values must be bytes or strings")
+            payloads[name] = value.encode("utf-8") if isinstance(value, str) else value
+
+        temporary_path: Path | None = None
+        try:
+            self.output_dir.mkdir(parents=True, exist_ok=True)
+            descriptor, temporary = tempfile.mkstemp(prefix=".eval-artifact-", suffix=".tmp", dir=self.output_dir)
+            temporary_path = Path(temporary)
+            with os.fdopen(descriptor, "wb") as output:
+                with ZipFile(output, "w", compression=ZIP_DEFLATED) as archive:
+                    for name, value in payloads.items():
+                        archive.writestr(name, value)
+                output.flush()
+                os.fsync(output.fileno())
+            os.link(temporary_path, path)
+            return path
+        except FileExistsError as exc:
+            raise FileExistsError(f"run {record.episode_id!r} already has an artifact") from exc
+        except OSError as exc:
+            raise TrajectoryStorageError(f"could not persist run artifact for {record.episode_id!r}: {exc}") from exc
         finally:
             if temporary_path is not None:
                 try:

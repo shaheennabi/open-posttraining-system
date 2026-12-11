@@ -87,6 +87,7 @@ class OpenRouterBackend:
             "messages": [{"role": "user", "content": request.prompt}],
             "max_tokens": request.generation.max_new_tokens,
             "stream": False,
+            "reasoning": {"enabled": True, "exclude": False},
         }
         headers = {"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"}
         started = time.perf_counter()
@@ -112,7 +113,8 @@ class OpenRouterBackend:
             try:
                 data = response.json()
                 choice = data["choices"][0]
-                text = choice["message"]["content"]
+                message = choice["message"]
+                text = message["content"]
                 usage = data.get("usage") or {}
                 if not isinstance(text, str) or not text.strip():
                     raise ValueError
@@ -132,7 +134,17 @@ class OpenRouterBackend:
                 "total_tokens": _token_count(usage.get("total_tokens"), default=input_tokens + output_tokens),
                 "latency_seconds": time.perf_counter() - started,
             }
-            return ModelResponse(text, input_tokens, output_tokens, finish, metadata)
+            reasoning = message.get("reasoning")
+            if reasoning is not None and not isinstance(reasoning, str):
+                raise OpenRouterError("OpenRouter returned malformed reasoning content")
+            reasoning_details = message.get("reasoning_details")
+            try:
+                return ModelResponse(
+                    text, input_tokens, output_tokens, finish, metadata,
+                    reasoning=reasoning, reasoning_details=reasoning_details,
+                )
+            except ValueError as exc:
+                raise OpenRouterError("OpenRouter returned malformed reasoning metadata") from exc
         raise OpenRouterError("OpenRouter request failed")
 
 
