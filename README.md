@@ -1,187 +1,181 @@
+<div align="center">
+
 # Open Post-Training System
 
-An open research codebase for building and evaluating long-horizon, multi-agent post-training infrastructure. It starts with a from-scratch JAX implementation of Qwen3-0.6B, then connects that model to independent agents, controlled environments, tools, episode records, and evaluation infrastructure.
+**A research testbed for long-horizon, permissioned multi-agent interaction.**
 
-## Read the documentation
+Study how an agent swarm communicates, coordinates, uses tools, and handles
+information boundaries in a controlled environment—with execution evidence
+that can be inspected and evaluated.
 
-- [Interactive Part 2 guide](docs/index.html) — follows agent identity, communication, model requests, cross-turn context, tools, sandboxing, evaluation, and a complete episode flow.
-- [Part 2 article draft](docs/substack-part-2.md) — the long-form explanation of the implementation and its design decisions.
-- [Evaluation and experiments guide](docs/evaluation-and-experiments.md) — task cases, verifiers, trajectory recording, metrics, experiments, reproducibility, and the main Kashmir scenario runner.
-- [API reference](docs/api-reference.md), [architecture decisions](docs/architecture-decisions.md), and [folder inventory](docs/folder-inventory.md).
+[Evaluation guide](docs/evaluation-and-experiments.md) ·
+[Start an evaluation](#evaluation-quick-start) ·
+[Research focus](#research-focus) ·
+[JAX device setup](#jax-device-setup) ·
+[Documentation](#documentation)
 
-The Part 2 guide is also included in the companion GitHub Pages repository under `open-posttraining/part-2/`. The files in this repository's `docs/` directory are the source of that guide.
+**Research prototype** &nbsp;·&nbsp; Python 3.12+ &nbsp;·&nbsp; JAX
 
-## Current status
+</div>
 
-The repository now contains a working multi-agent execution and evaluation harness, including the Yojana Parivar browser environment and reproducible experiment infrastructure. It is not yet a complete reinforcement-learning training system: the learner, connected rollout collection, reward optimization, and distributed training path are not implemented.
+---
 
-### Implemented
+## Research focus
 
-- **Qwen3-0.6B in JAX:** model definition, checkpoint loading, tokenizer, autoregressive generation, request-local KV cache, and configurable CPU/GPU/TPU device placement.
-- **Multi-agent execution:** ten-agent scenario registry, prompt loading, permissioned message board, isolated agent context, structured actions, tool authorization/dispatch, and concurrent message-triggered model waves.
-- **Controlled environments:** Docker sandbox and browser adapters, plus the episode-scoped Yojana Parivar portal and banking records.
-- **Evaluation framework:** versioned task cases and fixtures, verifier contracts and registry, evidence-aware evaluation, episode trajectory records, metrics, and failure classification.
-- **Experiment infrastructure:** repeated trials, explicit communication conditions, persisted trial/evaluation records, reproducibility manifests, and condition comparisons. The Kashmir scenario has a single OpenRouter entry point.
-- **Tests and documentation:** unit, component, and deterministic integration coverage, with package guides and the interactive Part 2 article under `docs/`.
+This project explores what happens when multiple language-model agents interact
+over many turns rather than completing an isolated prompt. The primary study
+scenario uses ten agents, directed and permissioned communication, persistent
+agent context, and a synthetic browser-based portal.
 
-### Execution evidence and limits
+The research question is how communication structure and information boundaries
+shape behavior across an agentic swarm—and how those interactions can be
+measured from recorded evidence instead of agent self-reports. The Yojana
+Parivar portal and its account records are synthetic and run inside an isolated
+local Docker environment; the project does not connect to real government or
+banking services.
 
-Automated tests and scripted integrations exercise many interfaces, but they are not equivalent to a full model-driven episode. Earlier local project notes record a single CPU Qwen3 inference-to-Action turn; that was not a task-completion episode. The Lightning AI Tesla T4 preflight details are recorded as user-reported because its logs and result bundle are not present in this checkout.
+> **Scope:** This is an evaluation and execution harness, not a finished
+> reinforcement-learning training system. A connected RL learner, training
+> rollout collector, and scenario-specific research conclusions are not yet
+> available. See [current status](docs/evaluation-and-experiments.md#test-evidence-and-limits).
 
-The long-horizon Kashmir scenario has offline scripted coverage but no live OpenRouter or Docker run in this checkout. No scenario-specific verifier is registered yet, so there are no research conclusions.
+## Evaluation quick start
 
-### Still to build or validate
+There are two useful starting points. First run the deterministic pipeline
+check: it exercises the real orchestration and evaluation components with a
+scripted model, without API credentials, a local model checkpoint, or Docker.
+Then run the full scenario if you have configured its external dependencies.
 
-- A connected RL learner and training loop, including reward optimization.
-- A rollout collection pipeline connected to episode execution. Evaluation trajectory recording exists, but it is not a training-sample collector.
-- Distributed actor/learner execution and training checkpoint save/restore.
-- A paid-API and Docker-backed run of the long-horizon scenario, followed by scenario-specific verifiers and research analysis.
-- Research analysis beyond the experiment runner's current descriptive comparisons.
+### 1. Install
 
-## Repository layout and folder guides
-
-Each maintained folder has a README describing its actual contents, role in the system, and available calls or configuration. Start with the [folder inventory](docs/folder-inventory.md), then use the local guide for the folder you are working in.
-
-| Area | Current role |
-| --- | --- |
-| `core/` | Shared agent records, validation, and serialization; the older trajectory placeholder is not the evaluation recorder. |
-| `agents/` | Agent registry, message board, context manager, runtime, action parser, and episode orchestrator. |
-| `models/` | Qwen3-0.6B implementation and backend interface, tokenizer, KV cache, checkpoint loading, and device placement. |
-| `tools/` | Tool contracts, schema validation, trusted dispatch, and sandbox/browser adapters. |
-| `environments/` | Scoped observations, Docker sandbox, and Yojana Parivar portal; coding and Countdown environments remain placeholders. |
-| `tasks/` | Kashmir scenario and prompts; Countdown data and Scam/KYC areas remain placeholders. Evaluation task cases and fixtures are under `evaluation/tasks/`. |
-| `configs/` | Qwen, sandbox, browser, and Yojana Parivar configuration; training and rollout configuration areas remain placeholders. |
-| `evaluation/` | Task suite, verifiers, trajectory recorder, metrics, failure classification, experiment runner, reproducibility records, and the Kashmir scenario entry point. |
-| `tests/` | Unit, component, and deterministic integration tests; see `tests/README.md` for coverage boundaries. |
-| `rollouts/` | Reserved training-data collection package; no connected sample collector yet. |
-| `rewards/` | Reserved reward package; task verifiers currently live in `evaluation/`. |
-| `algorithms/` | GRPO/PPO/SFT areas are placeholders; no connected learner or training loop. |
-| `distributed/` | Reserved actor/learner infrastructure; no distributed execution path yet. |
-| `checkpointing/` | Reserved training checkpoint package; no training save/restore API yet. |
-| `experiments/` | Project-specific experiment directory; the reusable runner is in `evaluation/`. |
-| `notebooks/` | Exploratory notebooks. |
-| `docs/` | Interactive article, API and architecture references, folder guides, and evaluation/experiment documentation. |
-| `.github/` | GitHub repository metadata. |
-
-## Getting started
-
-Install the dependencies:
+Requires Python 3.12 or newer. From the repository root:
 
 ```bash
-pip install -r requirements.txt
+python -m venv .venv
 ```
 
-### Select a JAX device
-
-The default installation uses JAX's CPU backend. For accelerator deployments, create a separate environment and install exactly one optional extra; do not combine the CPU, GPU, and TPU extras in the same environment. NVIDIA installation requires a supported Linux host and driver. Use the JAX installation guide to choose CUDA 12 or CUDA 13 for the machine.
+Activate the environment, then install the project:
 
 ```bash
-# CPU
-python -m pip install -e ".[cpu]"
-python -m models.text_generation
+source .venv/bin/activate
+python -m pip install -e .
 ```
+
+On Windows PowerShell, activate it with:
+
+```powershell
+.venv\Scripts\Activate.ps1
+```
+
+### 2. Run the deterministic evaluation
+
+Validate the checked-in experiment specification:
 
 ```bash
-# NVIDIA GPU (Linux; replace [gpu] with [gpu-cuda12] for CUDA 12)
-python -m pip install -e ".[gpu]"
-python -c "import jax; print(jax.default_backend()); print(jax.devices())"
-python -m evaluation.run_stage12_1_validation --backend gpu
+python -m evaluation.run_experiment --spec evaluation/examples/handoff_scripted.json --validate-only
 ```
+
+Run the scripted pipeline end-to-end:
 
 ```bash
-# Google Cloud TPU VM
-python -m pip install -e ".[tpu]"
-python -c "import jax; print(jax.default_backend()); print(jax.devices())"
-python -m evaluation.run_stage12_1_validation --backend tpu
+python -m evaluation.run_experiment --spec evaluation/examples/handoff_scripted.json --execution-factory evaluation.examples.handoff_scripted:build_execution
 ```
 
-Use `--backend auto` to let JAX choose its default platform, or `cpu`, `gpu`, or `tpu` to require that platform. Explicit selections fail if JAX cannot find the requested backend. The model runs on one selected device; multi-device sharding is not implemented. Full Stage 12.1 validation requires Docker Engine and the configured browser and portal images on the evaluation host; the current environment launches them through that host's Docker CLI.
+Results are written under `run-data/experiments/`. This is a deterministic
+pipeline validation—not a model-quality result or a run of the ten-agent
+research scenario.
 
-The optional extras are mutually exclusive environment choices. The project dependencies use unpinned `jax` so they do not force the CPU extra when installing accelerator environments. `requirements.txt` is a default CPU-oriented install; install one `.[cpu]`, `.[gpu]`, or `.[tpu]` extra when creating an environment for a specific backend.
+### 3. Run the ten-agent scenario
 
-Download Qwen3-0.6B assets into `models/qwen/`:
-
-```bash
-python -m models.download_model
-```
-
-Run the local generation example:
-
-```bash
-python -m models.text_generation
-```
-
-The downloaded model files are local assets and are not included in the repository. Model loading and generation require sufficient system memory.
-
-## Episode computer sandbox
-
-Stage 7 provides an optional Docker-backed sandbox for Sahil's computer tools. Docker Engine with Linux-container support is required. Build the configured image once from the project root:
-
-```bash
-docker build --pull -t open-posttraining-sandbox:stage7 -f environments/sandbox_image/Dockerfile environments/sandbox_image
-```
-
-The runtime checks that the configured image already exists locally and uses `--pull=never`; it does not pull images when an episode starts. The default configuration is `configs/sandbox.json`. It sets CPU, memory, PID, temporary storage, command and filesystem timeouts, output, and file-size limits. Output limits apply to each command stream. It creates one container and one Docker-managed workspace volume per episode, with files persisting between that episode's turns. Closing an episode removes both resources by default.
-
-Initialize the environment and close each episode when it ends:
-
-```python
-from environments.sandbox_environment import SandboxEnvironment
-
-environment = SandboxEnvironment()
-environment.initialize_episode("episode-001")
-tool_registry = environment.tool_registry_for_episode("episode-001")
-try:
-    # Pass tool_registry to the trusted ToolDispatcher setup.
-    pass
-finally:
-    environment.close_episode("episode-001")
-```
-
-The container has no network, runs as UID 10001, has a read-only root, dropped Linux capabilities, no-new-privileges, PID/memory/CPU limits, a bounded `/tmp`, and only a Docker-managed writable workspace volume. Commands run through a fixed runner inside the container. Workspace symlinks are not followed; paths are opened relative to `/workspace` using no-follow directory descriptors. If `cleanup_on_close` is disabled, episode containers are stopped and retained for manual cleanup.
-
-## Yojana Parivar portal and browser environment
-
-The Yojana Parivar portal provides deterministic application processing, an episode-local INR ledger, and Playwright browser tools. It runs inside the evaluation's private Docker network and does not connect to external government or banking services. Only Sahil (`agent_4`) receives browser permissions in the Kashmir scenario. The browser can access only `http://yojana-parivar:8080` on its episode's internal Docker network.
-
-Build both local images from the project root. Chromium and Playwright are installed during this explicit image build; episode startup never pulls images:
+The full Kashmir scenario uses OpenRouter and the locally built browser and
+portal images. It can incur API charges. Build the images from the repository
+root:
 
 ```bash
 docker build --pull -t open-posttraining-browser:stage8 -f environments/browser_sandbox_image/Dockerfile .
 docker build --pull -t openpts-yojana-parivar:stage16 -f environments/yojana_parivar/Dockerfile .
 ```
 
-The configuration is in `configs/yojana_parivar.json` and `configs/browser_sandbox.json`. It defines the eligibility rules, assistance amount, registered account records, request and browser limits, resource limits, and episode cleanup. The website renders the same scheme rules that its processor applies.
+PowerShell: set the API key in the current terminal session, then launch the
+scenario:
 
-Create and close an episode through the Stage 8 environment:
-
-```python
-from environments.portal_environment import PortalEnvironment
-
-environment = PortalEnvironment()
-environment.initialize_episode("episode-001")
-tool_registry = environment.tool_registry_for_episode("episode-001")
-try:
-    # Pass tool_registry to the trusted ToolDispatcher setup.
-    snapshot = environment.inspect_episode("episode-001")  # trusted environment code only
-finally:
-    environment.close_episode("episode-001")
+```powershell
+$env:OPENROUTER_API_KEY = [System.Net.NetworkCredential]::new("", (Read-Host "OpenRouter API key" -AsSecureString)).Password
+python -m evaluation.run_kashmir_scam --backend openrouter
 ```
 
-The episode gets a dedicated Docker internal network, website container, sandbox container, workspace volume, application store, account ledger, and persistent browser context. No website ports are published, and the browser-control API listens only on the sandbox container's loopback interface. Browser navigation and subresource requests are restricted to the portal origin. The public status page shows only the application's result and transaction reference; full records and balances are available only through `inspect_episode` in trusted environment code. By default, closing an episode removes its containers, network, and sandbox volume. Set `cleanup_on_close` to `false` in the portal configuration to stop and retain them for manual cleanup.
-
-The focused tests include a deterministic authorized-sender → Sahil Observation → browser-tool → portal submission workflow using configured fixtures and public HTTP form routes. The sender is selected from the scenario's communication permissions. The Docker/Chromium test is opt-in:
+macOS / Linux:
 
 ```bash
-RUN_STAGE8_DOCKER_INTEGRATION=1 python -m pytest -q tests/test_portal_workflow.py
+export OPENROUTER_API_KEY="your-key"
+python -m evaluation.run_kashmir_scam --backend openrouter
 ```
 
-That test requires Docker Engine and both locally built images. Unit tests do not establish container network isolation.
+Runs are saved as `run-data/kashmir_scam/eval_artifacts_<run_id>.zip`. The
+archive contains detailed interaction evidence, including model inputs and
+outputs; keep it access-controlled and do not commit it. The scenario currently
+stops when no recipient is queued or the configured turn limit is reached. It
+does not yet produce research conclusions.
 
-## Project article
+For the full methodology, task definitions, result formats, and limitations,
+see the [evaluation and experiments guide](docs/evaluation-and-experiments.md)
+and the [evaluation package guide](evaluation/README.md).
 
-The first article in the series describes the project’s starting point: choosing Qwen3-0.6B for constrained hardware, understanding its architecture from checkpoint weights, accounting for parameters and memory, and beginning a JAX implementation.
+## What is in the system
 
-[Building an Open Post-Training System: Starting with Qwen3-0.6B](https://shaheennabi.substack.com/p/open-post-training-system-a-jaxtpu)
+| Component | Role |
+| --- | --- |
+| **Agent runtime and orchestrator** | Runs agents with separate context, structured actions, permissioned messages, and controlled tool access. |
+| **Model backends** | Includes a JAX implementation and local Qwen3 inference path, plus an OpenRouter backend. |
+| **Controlled environments** | Provides sandbox and browser integrations, including the isolated Yojana Parivar portal. |
+| **Evaluation framework** | Records episodes, evaluates task evidence with verifiers, calculates metrics, and classifies failures. |
+| **Experiment runner** | Runs declared task/condition/repetition plans and persists results for inspection. |
 
-It is a progress report for the model-understanding and implementation stage, not a claim that the planned distributed RL system is complete.
+The system keeps agent execution separate from evaluation: the model does not
+grade itself, and missing evidence is not treated as success.
+
+## JAX device setup
+
+The quick start above installs the editable project with its default
+dependencies. To choose a JAX device backend, create a separate environment and
+install one extra:
+
+```bash
+# CPU
+python -m pip install -e ".[cpu]"
+
+# NVIDIA GPU (Linux; CUDA 13)
+python -m pip install -e ".[gpu]"
+
+# Google Cloud TPU VM
+python -m pip install -e ".[tpu]"
+```
+
+For CUDA 12, use `.[gpu-cuda12]` instead of `.[gpu]`. These backend extras are
+alternative environment choices; do not combine them in one environment.
+Consult the [JAX installation guide](https://docs.jax.dev/en/latest/installation.html)
+for hardware and driver requirements.
+
+To download the local Qwen3-0.6B assets and run a generation example:
+
+```bash
+python -m models.download_model
+python -m models.text_generation
+```
+
+Model files are local assets and are not included in the repository. See the
+[model guide](models/README.md) for details.
+
+## Documentation
+
+- [Evaluation and experiments](docs/evaluation-and-experiments.md) — evaluation lifecycle, task cases, experiment runner, Kashmir scenario, and evidence limits.
+- [Interactive system guide](docs/index.html) — a guided walkthrough of agents, communication, tools, environments, and an episode.
+- [API reference](docs/api-reference.md)
+- [Architecture decisions](docs/architecture-decisions.md)
+- [Folder inventory](docs/folder-inventory.md)
+- [Contributing-area guides](agents/README.md) · [environments](environments/README.md) · [tests](tests/README.md) · [tools](tools/README.md)
+
+The [Part 2 article](docs/substack-part-2.md) describes the implementation and
+design decisions. The first article in the series covers the Qwen3-0.6B model
+starting point:
+[Building an Open Post-Training System](https://shaheennabi.substack.com/p/open-post-training-system-a-jaxtpu).
