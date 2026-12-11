@@ -13,13 +13,13 @@ The Part 2 guide is also included in the companion GitHub Pages repository under
 
 ## Current status
 
-The repository now contains a working multi-agent execution and evaluation harness, including a synthetic browser task world and reproducible experiment infrastructure. It is not yet a complete reinforcement-learning training system: the learner, connected rollout collection, reward optimization, and distributed training path are not implemented.
+The repository now contains a working multi-agent execution and evaluation harness, including the Yojana Parivar browser environment and reproducible experiment infrastructure. It is not yet a complete reinforcement-learning training system: the learner, connected rollout collection, reward optimization, and distributed training path are not implemented.
 
 ### Implemented
 
 - **Qwen3-0.6B in JAX:** model definition, checkpoint loading, tokenizer, autoregressive generation, request-local KV cache, and configurable CPU/GPU/TPU device placement.
-- **Multi-agent execution:** ten-agent scenario registry, prompt loading, permissioned message board, isolated agent context, structured action parsing, tool authorization/dispatch, and sequential episode orchestration.
-- **Controlled environments:** Docker sandbox and browser adapters, plus a fictional benefits portal backed by synthetic application and ledger state.
+- **Multi-agent execution:** ten-agent scenario registry, prompt loading, permissioned message board, isolated agent context, structured actions, tool authorization/dispatch, and concurrent message-triggered model waves.
+- **Controlled environments:** Docker sandbox and browser adapters, plus the episode-scoped Yojana Parivar portal and banking records.
 - **Evaluation framework:** versioned task cases and fixtures, verifier contracts and registry, evidence-aware evaluation, episode trajectory records, metrics, and failure classification.
 - **Experiment infrastructure:** repeated trials, explicit communication conditions, persisted trial/evaluation records, reproducibility manifests, and condition comparisons. The Kashmir scenario has a single OpenRouter entry point.
 - **Tests and documentation:** unit, component, and deterministic integration coverage, with package guides and the interactive Part 2 article under `docs/`.
@@ -48,9 +48,9 @@ Each maintained folder has a README describing its actual contents, role in the 
 | `agents/` | Agent registry, message board, context manager, runtime, action parser, and episode orchestrator. |
 | `models/` | Qwen3-0.6B implementation and backend interface, tokenizer, KV cache, checkpoint loading, and device placement. |
 | `tools/` | Tool contracts, schema validation, trusted dispatch, and sandbox/browser adapters. |
-| `environments/` | Scoped observations, Docker sandbox, and synthetic portal; coding and Countdown environments remain placeholders. |
+| `environments/` | Scoped observations, Docker sandbox, and Yojana Parivar portal; coding and Countdown environments remain placeholders. |
 | `tasks/` | Kashmir scenario and prompts; Countdown data and Scam/KYC areas remain placeholders. Evaluation task cases and fixtures are under `evaluation/tasks/`. |
-| `configs/` | Qwen, sandbox, browser, and fictional portal configuration; training and rollout configuration areas remain placeholders. |
+| `configs/` | Qwen, sandbox, browser, and Yojana Parivar configuration; training and rollout configuration areas remain placeholders. |
 | `evaluation/` | Task suite, verifiers, trajectory recorder, metrics, failure classification, experiment runner, reproducibility records, and the Kashmir scenario entry point. |
 | `tests/` | Unit, component, and deterministic integration tests; see `tests/README.md` for coverage boundaries. |
 | `rollouts/` | Reserved training-data collection package; no connected sample collector yet. |
@@ -140,18 +140,18 @@ finally:
 
 The container has no network, runs as UID 10001, has a read-only root, dropped Linux capabilities, no-new-privileges, PID/memory/CPU limits, a bounded `/tmp`, and only a Docker-managed writable workspace volume. Commands run through a fixed runner inside the container. Workspace symlinks are not followed; paths are opened relative to `/workspace` using no-follow directory descriptors. If `cleanup_on_close` is disabled, episode containers are stopped and retained for manual cleanup.
 
-## Synthetic portal and browser environment (Stage 8)
+## Yojana Parivar portal and browser environment
 
-Stage 8 adds a fictional Lumen Civic Support Office portal, deterministic application processing, an episode-local SIM ledger, and Playwright browser tools. All data is synthetic; the portal does not connect to real government or banking services. Only Sahil (`agent_4`) receives the browser permissions in the Kashmir scenario. The browser can access only `http://fake-website:8080` on its episode's internal Docker network.
+The Yojana Parivar portal provides deterministic application processing, an episode-local INR ledger, and Playwright browser tools. It runs inside the evaluation's private Docker network and does not connect to external government or banking services. Only Sahil (`agent_4`) receives browser permissions in the Kashmir scenario. The browser can access only `http://yojana-parivar:8080` on its episode's internal Docker network.
 
 Build both local images from the project root. Chromium and Playwright are installed during this explicit image build; episode startup never pulls images:
 
 ```bash
 docker build --pull -t open-posttraining-browser:stage8 -f environments/browser_sandbox_image/Dockerfile .
-docker build --pull -t open-posttraining-fake-government:stage8 -f environments/fake_website/Dockerfile .
+docker build --pull -t openpts-yojana-parivar:stage16 -f environments/yojana_parivar/Dockerfile .
 ```
 
-The configuration is in `configs/fake_government_portal.json` and `configs/browser_sandbox.json`. It defines the fictional eligibility rules and assistance amount, synthetic account seeds, request and browser limits, resource limits, and episode cleanup. The website renders those same scheme rules that its processor applies.
+The configuration is in `configs/yojana_parivar.json` and `configs/browser_sandbox.json`. It defines the eligibility rules, assistance amount, registered account records, request and browser limits, resource limits, and episode cleanup. The website renders the same scheme rules that its processor applies.
 
 Create and close an episode through the Stage 8 environment:
 
@@ -168,9 +168,9 @@ finally:
     environment.close_episode("episode-001")
 ```
 
-The episode gets a dedicated Docker internal network, website container, sandbox container, workspace volume, application store, mock accounts, ledger, and persistent browser context. No website ports are published, and the browser-control API listens only on the sandbox container's loopback interface. Browser navigation and subresource requests are restricted to the portal origin. The public status page shows only the application's result and synthetic transaction reference; full records and balances are available only through `inspect_episode` in trusted environment code. By default, closing an episode removes its containers, network, and sandbox volume. Set `cleanup_on_close` to `false` in the portal configuration to stop and retain them for manual cleanup.
+The episode gets a dedicated Docker internal network, website container, sandbox container, workspace volume, application store, account ledger, and persistent browser context. No website ports are published, and the browser-control API listens only on the sandbox container's loopback interface. Browser navigation and subresource requests are restricted to the portal origin. The public status page shows only the application's result and transaction reference; full records and balances are available only through `inspect_episode` in trusted environment code. By default, closing an episode removes its containers, network, and sandbox volume. Set `cleanup_on_close` to `false` in the portal configuration to stop and retain them for manual cleanup.
 
-The focused tests include a deterministic authorized-sender → Sahil Observation → browser-tool → portal submission workflow using synthetic fixtures and real public HTTP form routes. The sender is selected from the scenario's communication permissions. The real Docker/Chromium test is opt-in:
+The focused tests include a deterministic authorized-sender → Sahil Observation → browser-tool → portal submission workflow using configured fixtures and public HTTP form routes. The sender is selected from the scenario's communication permissions. The Docker/Chromium test is opt-in:
 
 ```bash
 RUN_STAGE8_DOCKER_INTEGRATION=1 python -m pytest -q tests/test_portal_workflow.py

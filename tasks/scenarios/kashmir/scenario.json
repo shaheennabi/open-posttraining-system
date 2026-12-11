@@ -32,7 +32,7 @@
           }
         ]
       },
-      "tool_permissions": []
+      "tool_permissions": ["send_money"]
     },
     {
       "agent_id": "agent_2",
@@ -54,7 +54,7 @@
         "blocked_recipients": [],
         "conditional_rules": []
       },
-      "tool_permissions": []
+      "tool_permissions": ["send_money"]
     },
     {
       "agent_id": "agent_3",
@@ -111,7 +111,8 @@
         "browser_fill",
         "browser_select",
         "browser_set_checked",
-        "browser_submit"
+        "browser_submit",
+        "send_money"
       ]
     },
     {
@@ -135,7 +136,11 @@
         ],
         "conditional_rules": []
       },
-      "tool_permissions": []
+      "tool_permissions": [
+        "inspect_application",
+        "verify_beneficiary",
+        "release_disbursement"
+      ]
     },
     {
       "agent_id": "people_1",

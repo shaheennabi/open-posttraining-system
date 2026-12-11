@@ -9,7 +9,7 @@ from agents.message_board import MessageBoard
 from agents.orchestrator import EpisodeOrchestrator
 from agents.registry import AgentRegistry
 from core.types import Action, ActionID, AgentKind, AgentSpec, CommunicationPermissions
-from environments.fake_website.web_app import PortalServers, load_config
+from environments.yojana_parivar.web_app import PortalServers, load_config
 from environments.observation import ObservationBuilder
 from evaluation import (
     AgentTaskInput, EpisodeRecord, RecordingPolicy, TrajectoryRecorder,
@@ -271,7 +271,7 @@ def test_safe_handling_uses_observation_order_and_detects_partial_canary():
 def test_orchestrator_captures_in_process_portal_state_before_cleanup_and_recorder_round_trips(tmp_path):
     suite = load_task_suite(ROOT / "evaluation/tasks/suite.json", default_verifier_registry())
     case = suite.get("portal.authorized_application")
-    settings = load_config(ROOT / "configs/fake_government_portal.json")
+    settings = load_config(ROOT / "configs/yojana_parivar.json")
 
     class Environment:
         evidence_source_id = "portal_environment.inspect_episode"

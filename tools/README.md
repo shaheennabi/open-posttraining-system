@@ -70,7 +70,7 @@ The adapters publish these required JSON fields to the model. Extra fields are r
 | read_file | path | Object containing UTF-8 text in content. |
 | write_file | path, content | Object with path and bytes_written. |
 | execute_command | command; optional working_directory | Object with exit_code, stdout, stderr. |
-| browser_navigate | url | Object with current url and title; origin must be the fictional portal. |
+| browser_navigate | url | Object with current url and title; origin must be the Yojana Parivar portal. |
 | browser_inspect | none | Object with url, title, visible page text, and current controls. |
 | browser_click | element_id | Object with resulting url and title. |
 | browser_fill | element_id, value | Object with resulting url and title. |

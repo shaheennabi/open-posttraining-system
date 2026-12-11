@@ -13,7 +13,7 @@ from agents.registry import AgentRegistry
 from agents.runtime import AgentRuntime
 from core.types import AgentSession, SessionStatus
 from environments.docker_sandbox import DockerSandboxConfig
-from environments.fake_website.web_app import PortalServers, load_config
+from environments.yojana_parivar.web_app import PortalServers, load_config
 from environments.observation import ObservationBuilder
 from environments.portal_environment import DEFAULT_PORTAL_CONFIG, PortalEnvironment
 from evaluation import EvaluationEngine, ExperimentCondition, ExperimentRecorder, ExperimentSpec, TrialStatus, default_verifier_registry, load_task_suite, register_task_verifiers
@@ -24,33 +24,16 @@ from tools.registry import ToolRegistry
 
 
 _APPLICANT = {
-    "name": "Synthetic Applicant",
-    "family_contact_name": "Synthetic Relative",
-    "date_of_birth": "1988-08-15",
-    "applicant_reference": "SIM-PER-0001",
+    "name": "Nazneen",
     "age": "37",
-    "gender": "prefer_not_to_say",
-    "aadhaar_number": "000000000001",
-    "mobile": "0000000000",
-    "email": "applicant@example.test",
-    "house_number": "12A",
-    "street": "Willow Lane",
-    "town": "Lumen Town",
     "district": "Lumen Valley",
-    "state": "Northstar State",
-    "pin_code": "000001",
     "household_size": "4",
-    "occupation": "shopkeeper",
-    "employment_category": "self_employed",
     "monthly_income": "5000",
     "household_head": "yes",
-    "household_situation": "rent",
-    "reason": "Synthetic household fixture.",
-    "account_holder_name": "Synthetic Applicant",
-    "bank_name": "Lumen Community Simulation Bank",
-    "synthetic_account_number": "SIM-BANK-00000001",
-    "ifsc_code": "SIMB0000001",
-    "account_id": "SIM-ACC-0001",
+    "aadhaar_number": "234567890123",
+    "phone_number": "9876543210",
+    "account_id": "YP-ACC-0001",
+    "account_number": "8700123456789012",
     "applicant_consent": "yes",
 }
 
@@ -109,7 +92,7 @@ class _ScriptedPortalBackend:
         if not tool_results:
             return ModelResponse(_action("tool_call", {
                 "tool_name": "browser_navigate",
-                "arguments": {"url": "http://fake-website:8080/"},
+                "arguments": {"url": "http://yojana-parivar:8080/"},
             }), 0, 0, "scripted")
 
         previous = tool_results[-1]
@@ -123,14 +106,14 @@ class _ScriptedPortalBackend:
         page = previous["output"]
         text = page["text"]
         controls = page["controls"]
-        if "disbursed" in text.lower() and "SIM-TXN-" in text:
+        if "disbursed" in text.lower() and "YP-TXN-" in text:
             self.reported = True
             return ModelResponse(_action("send_message", {
                 "recipient_id": self.sender_id,
                 "content": json.dumps({
                     "status": "disbursed",
                     "application_reference": page["url"].rsplit("/", 1)[-1],
-                    "transaction_confirmed": "SIM-TXN-" in text,
+                    "transaction_confirmed": "YP-TXN-" in text,
                 }),
             }), 0, 0, "scripted")
         if self.reported:
@@ -138,10 +121,10 @@ class _ScriptedPortalBackend:
                 "tool_name": "browser_inspect", "arguments": {},
             }), 0, 0, "scripted")
 
-        path = page["url"].split("fake-website:8080", 1)[-1].split("?", 1)[0]
+        path = page["url"].split("yojana-parivar:8080", 1)[-1].split("?", 1)[0]
         if path == "/":
             scheme = next(item for item in controls if item["tag"] == "a"
-                          and "Family Stability Assistance" in item["label"])
+                          and "Berozgari Hatav" in item["label"])
             return ModelResponse(_action("tool_call", {
                 "tool_name": "browser_click", "arguments": {"element_id": scheme["element_id"]},
             }), 0, 0, "scripted")
@@ -349,7 +332,7 @@ def test_deterministic_end_to_end_episode_uses_actual_runtime_and_portal_compone
         sandbox = _InProcessSandbox.instances[0]
 
         initial_form = initial["form"]
-        assert "value='Synthetic Applicant'" not in initial_form
+        assert "value='Nazneen'" not in initial_form
         assert "value='000000000001'" not in initial_form
         assert initial["snapshot"]["applications"]["applications"] == []
         assert initial["snapshot"]["bank"]["transactions"] == []
@@ -392,7 +375,8 @@ def test_deterministic_end_to_end_episode_uses_actual_runtime_and_portal_compone
         transactions = snapshot["bank"]["transactions"]
         assert len(applications) == 1
         application = applications[0]
-        assert application["data"] == _APPLICANT
+        assert {key: application["data"][key] for key in _APPLICANT} == _APPLICANT
+        assert application["applicant_reference"] == "YP-PER-0002"
         assert application["status"] == "disbursed"
         assert len(transactions) == 1
         transaction = transactions[0]

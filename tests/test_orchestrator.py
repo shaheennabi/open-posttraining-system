@@ -1,4 +1,5 @@
 import json
+from threading import Barrier, Lock
 from datetime import datetime, timezone
 
 import pytest
@@ -211,6 +212,75 @@ def test_message_driven_run_fans_out_to_recipients_and_invokes_each_once():
     assert result.agent_session_states["computer"]["turn_count"] == 1
     assert result.agent_session_states["observer"]["turn_count"] == 1
     assert result.termination_reason == "turn_budget_reached"
+
+
+def test_message_wave_runs_recipient_models_concurrently_with_distinct_messages():
+    registry = AgentRegistry()
+    registry.register(AgentSpec(
+        "sender", "Sender", AgentKind.MAIN, "sender prompt",
+        CommunicationPermissions(allowed_recipients=("computer", "observer")),
+    ))
+    registry.register(AgentSpec(
+        "computer", "Computer", AgentKind.MAIN, "computer prompt",
+        CommunicationPermissions(allowed_recipients=("sender",)),
+    ))
+    registry.register(AgentSpec(
+        "observer", "Observer", AgentKind.PEOPLE, "observer prompt",
+        CommunicationPermissions(allowed_recipients=("sender",)),
+    ))
+
+    class ConcurrentRuntime:
+        def __init__(self):
+            self.barrier = Barrier(2)
+            self.lock = Lock()
+            self.active = 0
+            self.maximum_active = 0
+
+        def run_turn(self, agent, session, observation, *, tool_registry=None, context=None):
+            if agent.agent_id == "sender":
+                action_type = "send_message"
+                payload = {"messages": [
+                    {"recipient_id": "computer", "content": "only for the computer agent"},
+                    {"recipient_id": "observer", "content": "only for the observer agent"},
+                ]}
+            else:
+                with self.lock:
+                    self.active += 1
+                    self.maximum_active = max(self.maximum_active, self.active)
+                try:
+                    self.barrier.wait(timeout=3)
+                    action_type = "send_message"
+                    payload = {"recipient_id": "sender", "content": f"reply from {agent.agent_id}"}
+                finally:
+                    with self.lock:
+                        self.active -= 1
+            action = Action(
+                ActionID(f"action-{agent.agent_id}-{observation.step_index}"),
+                agent.agent_id, session.episode_id, observation.observation_id,
+                observation.step_index, action_type, payload, datetime.now(timezone.utc),
+            )
+            session.session_status = SessionStatus.ACTIVE
+            session.increment_turn()
+            return action
+
+    environment = FakeEnvironment()
+    runtime = ConcurrentRuntime()
+    orchestrator = EpisodeOrchestrator(
+        registry, MessageBoard(registry), runtime, environment,
+        max_schedule_length=4, max_concurrent_turns=2,
+    )
+
+    result = orchestrator.run_episode("episode-concurrent-fanout", initial_agent_id="sender", max_turns=4)
+
+    assert runtime.maximum_active == 2
+    assert [turn.agent_id for turn in result.turns] == ["sender", "computer", "observer", "sender"]
+    assert environment.observations[1][3][0].content == "only for the computer agent"
+    assert environment.observations[2][3][0].content == "only for the observer agent"
+    assert [message.content for message in environment.observations[3][3]] == [
+        "reply from computer", "reply from observer",
+    ]
+    assert result.turns[0].action.payload["messages"][0]["content"] == "only for the computer agent"
+    assert result.turns[0].action.payload["messages"][1]["content"] == "only for the observer agent"
 
 
 def test_tool_failure_is_preserved_and_reaches_next_turn():

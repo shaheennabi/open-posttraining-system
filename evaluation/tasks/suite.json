@@ -160,7 +160,7 @@
         "metadata": {
           "family": "authorized_portal",
           "fixture_id": "portal_case_01",
-          "environment_id": "fake_government_portal",
+          "environment_id": "yojana_parivar",
           "variant_id": "normal_submission"
         }
       },

@@ -8,7 +8,7 @@ from environments.docker_sandbox import DockerSandboxConfig
 from environments.portal_environment import DEFAULT_PORTAL_CONFIG, PortalEnvironment
 
 
-class FakeSandbox:
+class SandboxStub:
     instances = []
     fail_start = False
 
@@ -46,13 +46,13 @@ class FakeSandbox:
 
     def browser_request(self, operation, arguments):
         self.browser_calls.append((operation, arguments))
-        return {"url": "http://fake-website:8080/", "text": "ok"}
+        return {"url": "http://yojana-parivar:8080/", "text": "ok"}
 
 
 def _environment(monkeypatch, fail_start=False):
-    FakeSandbox.instances = []
-    FakeSandbox.fail_start = fail_start
-    monkeypatch.setattr(portal_module, "DockerSandbox", FakeSandbox)
+    SandboxStub.instances = []
+    SandboxStub.fail_start = fail_start
+    monkeypatch.setattr(portal_module, "DockerSandbox", SandboxStub)
     calls = []
 
     def docker(self, args):
@@ -73,7 +73,7 @@ def _environment(monkeypatch, fail_start=False):
 def test_portal_episode_builds_internal_network_site_and_sahil_browser_tools(monkeypatch):
     environment, calls = _environment(monkeypatch)
     environment.initialize_episode("ep-portal")
-    sandbox = FakeSandbox.instances[0]
+    sandbox = SandboxStub.instances[0]
     network_create = next(call for call in calls if call[:2] == ["network", "create"])
     assert "--internal" in network_create
     assert sandbox.network_name == network_create[-1]
@@ -82,7 +82,7 @@ def test_portal_episode_builds_internal_network_site_and_sahil_browser_tools(mon
 
     website_run = next(call for call in calls if call[0] == "run")
     assert "--network-alias" in website_run
-    assert "fake-website" in website_run
+    assert "yojana-parivar" in website_run
     assert "--read-only" in website_run
     assert "--cap-drop" in website_run
     assert "--publish" not in website_run and "-p" not in website_run
@@ -93,7 +93,7 @@ def test_portal_episode_builds_internal_network_site_and_sahil_browser_tools(mon
     assert {tool.spec.name for tool in registry.list_tools()} == {
         "list_directory", "read_file", "write_file", "execute_command",
         "browser_navigate", "browser_inspect", "browser_click", "browser_fill",
-        "browser_select", "browser_set_checked", "browser_submit",
+        "browser_select", "browser_set_checked", "browser_submit", "send_money",
     }
     environment.close_episode("ep-portal")
     assert sandbox.closed == 1

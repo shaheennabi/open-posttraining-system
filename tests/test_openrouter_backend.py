@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier, Lock
 
 import pytest
 import requests
@@ -166,3 +168,31 @@ def test_existing_backend_selector_routes_openrouter_before_device_selection(mon
     assert load_shared_backend("gpu", config_path=CONFIG) is backend
     assert isinstance(backend, OpenRouterBackend)
     assert backend.observability_metadata["model_name"] == "qwen/qwen4-35b-a3b"
+
+
+def test_default_http_sessions_are_thread_local_for_concurrent_agent_requests(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "offline-test-key")
+    barrier = Barrier(2)
+    lock = Lock()
+    sessions = []
+
+    class ConcurrentFakeSession:
+        def post(self, _url, **_kwargs):
+            barrier.wait(timeout=3)
+            return FakeResponse()
+
+    def make_session():
+        session = ConcurrentFakeSession()
+        with lock:
+            sessions.append(session)
+        return session
+
+    monkeypatch.setattr("models.openrouter_backend.requests.Session", make_session)
+    backend = OpenRouterBackend(CONFIG)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(lambda prompt: backend.generate(ModelRequest(prompt)), ("first", "second")))
+
+    assert len(sessions) == 2
+    assert sessions[0] is not sessions[1]
+    assert [response.generated_text for response in responses] == ["generated", "generated"]

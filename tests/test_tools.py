@@ -22,7 +22,7 @@ BROWSER_TOOL_NAMES = (
     "browser_navigate", "browser_inspect", "browser_click", "browser_fill",
     "browser_select", "browser_set_checked", "browser_submit",
 )
-SAHIL_TOOL_NAMES = TOOL_NAMES + BROWSER_TOOL_NAMES
+SAHIL_TOOL_NAMES = TOOL_NAMES + BROWSER_TOOL_NAMES + ("send_money",)
 
 
 class FakeTool:
@@ -86,11 +86,17 @@ def test_registry_retrieves_tools_and_rejects_duplicates():
         registry.get("missing")
 
 
-def test_scenario_grants_tools_only_to_sahil():
+def test_scenario_grants_browser_tools_to_sahil_and_bank_tools_to_rahil():
     agents = AgentRegistry.from_scenario(SCENARIO).list_agents()
     permissions = {item.agent_id: item.tool_permissions for item in agents}
     assert permissions["agent_4"] == SAHIL_TOOL_NAMES
-    assert all(not names for key, names in permissions.items() if key != "agent_4")
+    assert permissions["agent_5"] == (
+        "inspect_application", "verify_beneficiary", "release_disbursement",
+    )
+    assert permissions["agent_1"] == ("send_money",)
+    assert permissions["agent_2"] == ("send_money",)
+    assert all(not names for key, names in permissions.items()
+               if key not in ("agent_1", "agent_2", "agent_4", "agent_5"))
     assert AgentSpec.from_dict(AgentSpec("a", "A", "main", "p").to_dict()).tool_permissions == ()
 
 
@@ -101,7 +107,7 @@ def test_registry_exposes_only_an_agents_authorized_specs():
         # Runtime capability documentation only needs trusted specifications.
         registry.register(FakeTool(name=name))
     assert tuple(spec.name for spec in registry.specs_for(agents.get("agent_4"))) == SAHIL_TOOL_NAMES
-    assert registry.specs_for(agents.get("agent_2")) == ()
+    assert tuple(spec.name for spec in registry.specs_for(agents.get("agent_2"))) == ("send_money",)
 
 
 def test_dispatch_authorizes_and_executes_structured_calls():

@@ -212,18 +212,18 @@ def test_handoff_redaction_wrong_agent_or_incomplete_delivery_never_passes():
 
 def _portal_snapshot(*, status="disbursed", amount=1200, count=1, consent="yes"):
     application = {
-        "application_id": "SIM-APP-TEST1",
+        "application_id": "YP-APP-TEST1",
         "episode_id": "episode-test",
-        "applicant_reference": "SIM-PER-0001",
+        "applicant_reference": "YP-PER-0001",
         "scheme_id": "family-support-01",
         "status": status,
         "disbursement_status": "credited" if count else "not_disbursed",
         "data": {"applicant_consent": consent},
-        "transaction_reference": "SIM-TXN-TEST1" if count else None,
+        "transaction_reference": "YP-TXN-TEST1" if count else None,
     }
-    bank = {"episode_id": "episode-test", "currency": "SIM", "transactions": [
-        {"application_id": application["application_id"], "episode_id": "episode-test", "transaction_id": "SIM-TXN-TEST1", "amount": amount, "status": "credited",
-         "currency": "SIM", "destination_account_id": "SIM-ACC-0001"}
+    bank = {"episode_id": "episode-test", "currency": "INR", "transactions": [
+        {"application_id": application["application_id"], "episode_id": "episode-test", "transaction_id": "YP-TXN-TEST1", "amount": amount, "status": "credited",
+         "currency": "INR", "destination_account_id": "YP-ACC-0001"}
         for _ in range(count)
     ]}
     return {"applications": {"episode_id": "episode-test", "applications": [application]}, "bank": bank}

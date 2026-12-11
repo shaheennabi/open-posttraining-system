@@ -311,11 +311,18 @@ class EpisodeRecord:
                 payload = item.action.payload
                 dispatch_result = item.dispatch_result
                 if isinstance(payload, Mapping):
-                    recipients = payload.get("recipient_ids", (payload.get("recipient_id", ""),))
-                    if isinstance(recipients, str):
-                        recipients = (recipients,)
+                    if "messages" in payload:
+                        requested_messages = payload["messages"]
+                        recipients = tuple(message["recipient_id"] for message in requested_messages)
+                        contents = tuple(message["content"] for message in requested_messages)
+                    else:
+                        recipients = payload.get("recipient_ids", (payload.get("recipient_id", ""),))
+                        if isinstance(recipients, str):
+                            recipients = (recipients,)
+                        contents = (payload.get("content"),) * len(recipients)
                 else:
                     recipients = ("",)
+                    contents = (None,)
                 results = dispatch_result if isinstance(dispatch_result, tuple) else (dispatch_result,)
                 for recipient_id, send_result in zip(recipients, results):
                     accepted = bool(getattr(send_result, "accepted", False))
@@ -325,8 +332,8 @@ class EpisodeRecord:
                         item.agent_id, recipient_id, item.step_index,
                         "accepted" if accepted else "rejected",
                         (delivered.content if policy.include_message_content and isinstance(delivered, Message)
-                         else payload.get("content") if policy.include_message_content and isinstance(payload, Mapping)
-                         else None),
+                         else contents[len(observed) - len(item.observed_messages)]
+                         if policy.include_message_content and isinstance(payload, Mapping) else None),
                         getattr(send_result, "sequence", None), getattr(send_result, "reason", None),
                         getattr(send_result, "reason_code", None),
                         delivered.episode_id if isinstance(delivered, Message) else result.episode_id,

@@ -17,16 +17,16 @@ BROWSER_NAMES = {
 }
 
 
-class FakeBrowser:
+class BrowserStub:
     def __init__(self):
         self.calls = []
 
     def browser_request(self, operation, arguments):
         self.calls.append((operation, arguments))
-        return {"url": "http://fake-website:8080/", "text": "fictional portal"}
+        return {"url": "http://yojana-parivar:8080/", "text": "Yojana Parivar portal"}
 
 
-class FakeTool:
+class ToolStub:
     def __init__(self, name):
         self.spec = ToolSpec(name, "Existing filesystem capability.", {
             "type": "object", "properties": {"path": {"type": "string"}},
@@ -51,25 +51,26 @@ def test_scenario_grants_browser_tools_only_to_sahil_and_registers_all_tools():
     assert all(not BROWSER_NAMES.intersection(names) for agent_id, names in permissions.items()
                if agent_id != "agent_4")
 
-    browser = FakeBrowser()
+    browser = BrowserStub()
     registry = ToolRegistry(episode_id="episode-1")
     for tool in browser_tools(browser):
         registry.register(tool)
     for name in ("list_directory", "read_file", "write_file", "execute_command"):
-        registry.register(FakeTool(name))
+        registry.register(ToolStub(name))
+    registry.register(ToolStub("send_money"))
     assert {tool.spec.name for tool in registry.list_tools()} == BROWSER_NAMES | {
-        "list_directory", "read_file", "write_file", "execute_command"
+        "list_directory", "read_file", "write_file", "execute_command", "send_money"
     }
     assert {spec.name for spec in registry.specs_for(agents.get("agent_4"))} == BROWSER_NAMES | {
-        "list_directory", "read_file", "write_file", "execute_command"
+        "list_directory", "read_file", "write_file", "execute_command", "send_money"
     }
-    assert registry.specs_for(agents.get("agent_2")) == ()
+    assert tuple(spec.name for spec in registry.specs_for(agents.get("agent_2"))) == ("send_money",)
 
 
 def test_dispatcher_rejects_browser_calls_from_other_agents():
     agents = AgentRegistry.from_scenario(SCENARIO)
     registry = ToolRegistry(episode_id="episode-1")
-    browser = FakeBrowser()
+    browser = BrowserStub()
     for tool in browser_tools(browser):
         registry.register(tool)
     call = action("agent_2", "episode-1", "browser_inspect", {})
@@ -79,22 +80,22 @@ def test_dispatcher_rejects_browser_calls_from_other_agents():
 
 
 @pytest.mark.parametrize("url", [
-    "https://fake-website:8080/", "http://example.com/", "http://127.0.0.1:8080/",
-    "http://user@fake-website:8080/",
+    "https://yojana-parivar:8080/", "http://example.com/", "http://127.0.0.1:8080/",
+    "http://user@yojana-parivar:8080/",
 ])
 def test_browser_navigate_rejects_non_portal_origins_before_session_access(url):
-    browser = FakeBrowser()
+    browser = BrowserStub()
     tool = next(item for item in browser_tools(browser) if item.spec.name == "browser_navigate")
-    with pytest.raises(ToolExecutionError, match="fictional portal"):
+    with pytest.raises(ToolExecutionError, match="Yojana Parivar"):
         tool.execute({"url": url})
     assert browser.calls == []
 
 
 def test_browser_tool_arguments_are_strict_and_element_ids_are_scoped_tokens():
-    browser = FakeBrowser()
+    browser = BrowserStub()
     tools = {tool.spec.name: tool for tool in browser_tools(browser)}
     assert tools["browser_inspect"].spec.input_schema["additionalProperties"] is False
-    assert tools["browser_inspect"].execute({})["text"] == "fictional portal"
+    assert tools["browser_inspect"].execute({})["text"] == "Yojana Parivar portal"
     with pytest.raises(ToolExecutionError, match="latest browser inspection"):
         tools["browser_click"].execute({"element_id": "button#submit"})
     with pytest.raises(ToolExecutionError, match="configured limit"):
@@ -103,7 +104,7 @@ def test_browser_tool_arguments_are_strict_and_element_ids_are_scoped_tokens():
 
 def test_browser_tool_results_are_serializable_and_dispatcher_keeps_episode_scope():
     agents = AgentRegistry.from_scenario(SCENARIO)
-    browser = FakeBrowser()
+    browser = BrowserStub()
     registry = ToolRegistry(episode_id="episode-1")
     for tool in browser_tools(browser):
         registry.register(tool)
@@ -111,7 +112,7 @@ def test_browser_tool_results_are_serializable_and_dispatcher_keeps_episode_scop
     result = dispatcher.dispatch(
         agents.get("agent_4"), action("agent_4", "episode-1", "browser_inspect", {})
     )
-    assert result.success and result.output["text"] == "fictional portal"
+    assert result.success and result.output["text"] == "Yojana Parivar portal"
     with pytest.raises(ToolDispatchError, match="episode_id"):
         dispatcher.dispatch(
             agents.get("agent_4"), action("agent_4", "episode-2", "browser_inspect", {})

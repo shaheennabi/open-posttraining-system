@@ -11,7 +11,7 @@ flowchart LR
   Docker --> Client[browser_client.py stdin/stdout bridge]
   Client --> HTTP[loopback POST /action]
   HTTP --> Session[BrowserSession.perform]
-  Session --> Page[Playwright page restricted to fake portal]
+  Session --> Page[Playwright page restricted to Yojana Parivar]
   Page --> Response[bounded JSON result]
   Response --> Tool
 ~~~
@@ -36,7 +36,7 @@ PortalEnvironment and DockerSandbox start and call this image. Normal applicatio
 
 The bridge sends JSON shaped like {"operation": "...", "arguments": {...}} to POST /action on 127.0.0.1:8765. Supported operation names are browser_navigate, browser_inspect, browser_click, browser_fill, browser_select, browser_set_checked, and browser_submit. GET /health is used for readiness.
 
-Navigation is restricted to http://fake-website:8080. Inspect returns page text and visible controls with short-lived element IDs. After a page mutation, those IDs become stale: inspect again before the next click/fill/select/submit. Request, response, body, control-count and text sizes are bounded in source/config.
+Navigation is restricted to http://yojana-parivar:8080. Inspect returns page text and visible controls with short-lived element IDs. After a page mutation, those IDs become stale: inspect again before the next click/fill/select/submit. Request, response, body, control-count and text sizes are bounded in source/config.
 
 ## Errors and safety
 

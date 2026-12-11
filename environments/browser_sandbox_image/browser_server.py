@@ -12,7 +12,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
 
-ALLOWED_ORIGIN = "http://fake-website:8080"
+ALLOWED_ORIGIN = "http://yojana-parivar:8080"
 MAX_BODY_BYTES = 16384
 MAX_RESPONSE_BYTES = int(os.environ.get("BROWSER_MAX_RESPONSE_BYTES", "24576"))
 MAX_TEXT_CHARS = 10000
@@ -88,8 +88,8 @@ class BrowserSession:
 
     def _navigate(self, url: str) -> dict:
         parsed = urlsplit(url)
-        if (parsed.scheme, parsed.netloc) != ("http", "fake-website:8080"):
-            raise BrowserFailure("blocked_origin", "browser navigation is limited to the fictional portal")
+        if (parsed.scheme, parsed.netloc) != ("http", "yojana-parivar:8080"):
+            raise BrowserFailure("blocked_origin", "browser navigation is limited to Yojana Parivar")
         if parsed.username or parsed.password or not parsed.path.startswith("/"):
             raise BrowserFailure("invalid_url", "browser URL is not allowed")
         response = self._page.goto(url, wait_until="domcontentloaded")

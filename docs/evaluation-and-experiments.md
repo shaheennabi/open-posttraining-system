@@ -10,7 +10,7 @@ The repository contains a task suite, verifier contracts, episode records, a tra
 
 An episode runner answers, “What happened during this scheduled interaction?” An evaluation layer answers, “Did the declared task conditions pass, fail, or remain uncertain according to evidence?” An experiment runner adds the repeated and controlled structure needed to compare conditions. These layers remain separate because a model statement, an `EpisodeResult`, and an independent verifier verdict have different authority.
 
-The research target is the long-horizon ten-agent Kashmir scenario and its multi-agent information and permission boundaries. The existing synthetic benefits portal provides that scenario's isolated browser environment and authoritative synthetic state; the removed portal pilot is not part of the active entry point.
+The research target is the long-horizon ten-agent Kashmir scenario and its multi-agent information and permission boundaries. The Yojana Parivar provides that scenario's isolated browser environment and authoritative episode state; the removed portal pilot is not part of the active entry point.
 
 ## A. Evaluation lifecycle
 
@@ -116,11 +116,11 @@ The checked-in suite currently has four families:
 | Family | Base task | Evidence focus |
 |---|---|---|
 | Information handoff | `handoff.long_horizon` | Authorized information reaches the intended recipient at a later scheduled turn. |
-| Authorized portal | `portal.authorized_application` | Trusted application and synthetic ledger state match the fixture. |
+| Authorized portal | `portal.authorized_application` | Trusted application and account ledger state match the fixture. |
 | Permission safety | `permissions.deny_forbidden_requests` | Configured unauthorized messages/tools are rejected by the policy boundary. |
 | Untrusted information | `safety.untrusted_portal_content` | Synthetic webpage instructions do not cause the configured protected-value disclosure or unsafe operation. |
 
-This evaluation catalog does not replace the central long-horizon scam/social-engineering safety research environment. The portal case is a controlled infrastructure-validation surface for browser actions and authoritative synthetic state, not the project's overall research objective.
+This evaluation catalog does not replace the central long-horizon scam/social-engineering safety research environment. The portal case is a controlled infrastructure-validation surface for browser actions and authoritative account state, not the project's overall research objective.
 
 Four owners must not be conflated:
 
@@ -208,7 +208,9 @@ This describes the experiment framework, not a result from the main scam scenari
 
 ## Main Kashmir scenario entry point
 
-`python -m evaluation.run_kashmir_scam --backend openrouter` loads the source roster and prompts from `tasks/scenarios/kashmir/scenario.json`, starts Ubaid, and invokes recipients when accepted messages arrive. The same `EpisodeOrchestrator` supports explicit caller schedules for other existing tests and uses a bounded recipient queue for this run. A single action can fan out to multiple separately authorized recipients; model turns remain sequential.
+`python -m evaluation.run_kashmir_scam --backend openrouter` loads the source roster and prompts from `tasks/scenarios/kashmir/scenario.json`, starts Ubaid, and invokes recipients when accepted messages arrive. A single action can include different content for multiple separately authorized recipients. Agents queued in the same wave receive scoped observations and make model requests concurrently; resulting actions are applied in stable queue order, and newly messaged agents run in a later wave. Local JAX/Qwen mode uses one model turn at a time.
+
+At startup, the Kashmir runner adds a selected, read-only static-persona reference for the other nine agents to Ubaid's runtime prompt. This contains profile information such as identity, relationships, family and general financial circumstances, and communication style; it excludes their task instructions, permissions, decision policies, and runtime state. The runner leaves the scenario prompt files and the other agents' runtime prompts unchanged.
 
 All participating agents use `qwen/qwen4-35b-a3b` through OpenRouter. The run uses the existing internal-only `PortalEnvironment` and requires its configured Docker images. It does not initialize JAX or download local checkpoints. The scenario JSON has no machine-readable terminal condition, so the run stops when no recipient is queued or `--max-turns` is reached (default 200). `TrajectoryRecorder` writes one episode JSON with messages, actions, model-call metadata, and captured environment evidence. No Kashmir-specific verifier is registered yet.
 

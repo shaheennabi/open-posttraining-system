@@ -28,6 +28,10 @@ print(ubaid.system_prompt)
 
 The registry loads prompt_file relative to the scenario directory using PromptLoader. The loader preserves line endings and content, rejects absolute/traversing paths, reports a missing file, and rejects empty content. The resulting system_prompt is stored on that agent's AgentSpec.
 
+The Kashmir runner then adds a read-only reference for Ubaid using selected static persona sections from the other nine registered prompts. It includes identity, relationships, family and general financial circumstances, and communication style; it omits assigned tasks, permissions, decision policies, and runtime state, and removes explicit rupee amounts. This augmentation is applied only to Ubaid's runtime AgentSpec. It does not edit or replace any prompt file, and the other agents' prompts remain unchanged.
+
+Insha's prompt also contains manually authored summary notes about the five people agents. Those notes are static prompt text, not a synchronized copy of the people-agent files; review them after the people prompts are updated.
+
 ## Editing
 
 If renaming a file, update exactly the corresponding prompt_file in ../scenario.json. Review prompt behavior separately from trusted communication/tool permissions. Prompt prose may guide the model but cannot authorize a message or tool call. tests/test_agent_runtime.py and scenario-loading tests can verify correct file-to-ID mapping; do not replace the original prompt with a README summary.

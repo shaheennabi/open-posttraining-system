@@ -24,7 +24,7 @@ Docker paths are opt-in. Read the tests' skip conditions and image requirements 
 | Communication | test_message_board.py | Directional/conditional rules, ordering, unread reads, cursor advancement, idempotency. |
 | Episode flow | test_orchestrator.py, test_episode_integration.py | Schedule order, session reuse, dispatch, failures, pending results, cleanup. |
 | Tool boundary | test_tools.py, test_browser_tools.py | Schemas, permission enforcement, argument validation, browser adapter behavior. |
-| Environment and portal | test_environment.py, test_docker_sandbox.py, test_portal_environment.py, test_fake_website.py, test_portal_workflow.py | Observation isolation, lifecycle, synthetic application and browser flows. |
+| Environment and portal | test_environment.py, test_docker_sandbox.py, test_portal_environment.py, test_yojana_parivar.py, test_portal_workflow.py | Observation isolation, lifecycle, application and browser flows. |
 | Model internals | test_device.py, test_kv_cache.py, test_mask.py | JAX device selection/placement, generation cache and attention masks. |
 | Numerical helper | test_loss_grad.py | Gradient behavior for the specific imported helper. |
 | Trajectory placeholder | test_trajectory.py | Empty file; no trajectory API coverage. |

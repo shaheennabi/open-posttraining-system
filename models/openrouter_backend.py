@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from threading import local
 import time
 from typing import Any
 
@@ -42,7 +43,18 @@ class OpenRouterBackend:
         if isinstance(self._max_retries, bool) or not isinstance(self._max_retries, int) or not 0 <= self._max_retries <= 2:
             raise ValueError("max_retries must be between 0 and 2")
         self._api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
-        self._session = session or requests.Session()
+        self._provided_session = session
+        self._thread_sessions = local()
+
+    def _request_session(self):
+        """Use one requests.Session per worker thread for concurrent agent turns."""
+        if self._provided_session is not None:
+            return self._provided_session
+        session = getattr(self._thread_sessions, "session", None)
+        if session is None:
+            session = requests.Session()
+            self._thread_sessions.session = session
+        return session
 
     def _required_string(self, key: str) -> str:
         value = self._config.get(key)
@@ -80,7 +92,9 @@ class OpenRouterBackend:
         started = time.perf_counter()
         for attempt in range(self._max_retries + 1):
             try:
-                response = self._session.post(self._url, headers=headers, json=body, timeout=self._timeout)
+                response = self._request_session().post(
+                    self._url, headers=headers, json=body, timeout=self._timeout
+                )
             except requests.Timeout as exc:
                 raise OpenRouterError("OpenRouter request timed out") from exc
             except requests.RequestException as exc:

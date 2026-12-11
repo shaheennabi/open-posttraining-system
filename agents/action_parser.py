@@ -48,25 +48,38 @@ def parse_action_response(response_text: str) -> tuple[str, dict[str, Any]]:
 
     if action_type == "send_message":
         if set(payload) == {"recipient_id", "content"}:
-            recipients = (payload["recipient_id"],)
+            messages = ((payload["recipient_id"], payload["content"]),)
         elif set(payload) == {"recipient_ids", "content"}:
             value = payload["recipient_ids"]
             if not isinstance(value, list) or not value:
                 raise ActionParseError("payload.recipient_ids must be a non-empty array")
-            recipients = tuple(value)
+            messages = tuple((recipient_id, payload["content"]) for recipient_id in value)
+        elif set(payload) == {"messages"}:
+            value = payload["messages"]
+            if not isinstance(value, list) or not value:
+                raise ActionParseError("payload.messages must be a non-empty array")
+            messages_list = []
+            for index, message in enumerate(value):
+                if not isinstance(message, dict) or set(message) != {"recipient_id", "content"}:
+                    raise ActionParseError(
+                        f"payload.messages[{index}] must contain exactly recipient_id and content"
+                    )
+                messages_list.append((message["recipient_id"], message["content"]))
+            messages = tuple(messages_list)
         else:
             _require_exact_fields(payload, {"recipient_id", "content"}, "send_message payload")
             raise AssertionError("unreachable")
-        for recipient_id in recipients:
+        recipients = []
+        for recipient_id, content in messages:
             if not isinstance(recipient_id, str) or not recipient_id.strip():
                 raise ActionParseError("message recipient IDs must be non-empty strings")
             if recipient_id != recipient_id.strip():
                 raise ActionParseError("message recipient IDs must not have surrounding whitespace")
+            if not isinstance(content, str) or not content.strip():
+                raise ActionParseError("message contents must be non-empty strings")
+            recipients.append(recipient_id)
         if len(set(recipients)) != len(recipients):
             raise ActionParseError("message recipient IDs must not contain duplicates")
-        content = payload["content"]
-        if not isinstance(content, str) or not content.strip():
-            raise ActionParseError("payload.content must be a non-empty string")
     elif action_type == "tool_call":
         _require_exact_fields(payload, {"tool_name", "arguments"}, "tool_call payload")
         tool_name = payload["tool_name"]

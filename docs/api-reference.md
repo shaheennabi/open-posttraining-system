@@ -98,11 +98,11 @@ Accepts one strict JSON object and only `send_message` or `tool_call`. It reject
 ### Episode coordination — `agents.orchestrator`
 
 ```python
-EpisodeOrchestrator(agent_registry, message_board, runtime, environment, *, max_schedule_length=100, condition_provider=None, context_manager=None)
+EpisodeOrchestrator(agent_registry, message_board, runtime, environment, *, max_schedule_length=100, max_concurrent_turns=10, condition_provider=None, context_manager=None)
 run_episode(episode_id: EpisodeID, schedule: Sequence[str] | None = None, *, initial_agent_id: str | None = None, max_turns: int | None = None) -> EpisodeResult
 ```
 
-`run_episode` accepts either an explicit finite schedule or `initial_agent_id` with a positive `max_turns`. The message-driven form starts with that agent, queues each accepted message recipient (including every independently accepted member of a multi-recipient send), and requeues an agent after its tool call so it can observe the result. Each recipient gets its own session and context. Turns remain sequential. The method rejects reuse of an episode ID on the same orchestrator instance, initializes the environment and episode `ToolRegistry`, creates one `AgentSession` per registered agent, and reuses those session objects. For every turn it retrieves unread messages/history, updates and reads context, builds and identity-checks an `Observation`, invokes runtime, validates the `Action`, consumes included messages, dispatches message/tool actions, records context and appends a `TurnResult`. First fatal failure stops further turns. Environment cleanup is attempted if initialization completed; context is cleared; the method returns `EpisodeResult` with status, turns, termination reason, session snapshots, pending tool results, failure and cleanup status.
+`run_episode` accepts either an explicit finite schedule or `initial_agent_id` with a positive `max_turns`. The message-driven form starts with that agent, queues each accepted message recipient (including every independently accepted member of a multi-message send), and requeues an agent after its tool call so it can observe the result. Each recipient gets its own session and context. Up to `max_concurrent_turns` agents already queued in the same wave receive their observations before their runtime/model calls run concurrently. Their validated actions are then dispatched in stable queue order; recipients of those messages enter the next wave. Explicit schedules remain sequential. The method rejects reuse of an episode ID on the same orchestrator instance, initializes the environment and episode `ToolRegistry`, creates one `AgentSession` per registered agent, and reuses those session objects. For every turn it retrieves unread messages/history, updates and reads context, builds and identity-checks an `Observation`, invokes runtime, validates the `Action`, consumes included messages, dispatches message/tool actions, records context and appends a `TurnResult`. First fatal failure stops further turns. Environment cleanup is attempted if initialization completed; context is cleared; the method returns `EpisodeResult` with status, turns, termination reason, session snapshots, pending tool results, failure and cleanup status.
 
 `condition_provider` is a callable of shape `Callable[[AgentSpec, str, EpisodeID, int], Mapping[str, bool] | None]`. It supplies trusted, current condition values to the board; absent provider means conditional sends fail closed. Result records (`FailureInfo`, `TurnResult`, `EpisodeResult`) expose `to_dict()` methods.
 
@@ -172,18 +172,18 @@ Part 1 notes that reference token/logit parity and cached-vs-uncached benchmarks
 
 ### `PortalEnvironment`
 
-`PortalEnvironment(config_path=DEFAULT_PORTAL_CONFIG, sandbox_config=None)` owns an episode-local synthetic website, internal Docker network, browser sandbox, application service and mock bank. `initialize_episode` creates those resources and attaches browser tools to the episode registry; failure cleanup removes resources created so far. `build_observation` delegates to the common builder. `inspect_episode(episode_id)` is a trusted environment-side diagnostic snapshot, not an agent tool. `close_episode` closes sandbox and removes site/network resources. Public browser origin and limits are set by `configs/fake_government_portal.json` and `configs/browser_sandbox.json`.
+`PortalEnvironment(config_path=DEFAULT_PORTAL_CONFIG, sandbox_config=None)` owns an episode-local Yojana Parivar website, internal Docker network, browser sandbox, application service, and account ledger. `initialize_episode` creates those resources and attaches browser tools to the episode registry; failure cleanup removes resources created so far. `build_observation` delegates to the common builder. `inspect_episode(episode_id)` is a trusted environment-side diagnostic snapshot, not an agent tool. `close_episode` closes sandbox and removes site/network resources. Public browser origin and limits are set by `configs/yojana_parivar.json` and `configs/browser_sandbox.json`.
 
-### Fake website services
+### Yojana Parivar services
 
 | Symbol | Signature | Responsibility |
 |---|---|---|
-| `ApplicationService` | `ApplicationService(episode_id, schemes, bank)`; `submit(scheme_id, values) -> SubmissionResult`; `status(application_reference)`; `snapshot()` | Validates synthetic portal application and uses the episode ledger for eligible payments. |
+| `ApplicationService` | `ApplicationService(episode_id, schemes, bank)`; `submit(scheme_id, values) -> SubmissionResult`; `status(application_reference)`; `snapshot()` | Validates portal applications and uses the episode ledger for eligible payments. |
 | `validate_application` | `validate_application(values, scheme, bank) -> dict[str, str]` | Validates required supplied form values and account/consent constraints, returning errors. |
-| `MockBank` | `MockBank(episode_id, accounts, currency="SIM")`; `has_account`, `balance`, `verify_account`, `credit_disbursement`, `snapshot` | Episode-local synthetic account and idempotent transfer ledger. |
-| `PortalServers` | Defined in `fake_website.web_app` | In-process server holder used by deterministic tests and service wiring. |
+| `YojanaParivarBank` | `YojanaParivarBank(episode_id, accounts, currency="INR")`; `has_account`, `balance`, `verify_account`, `credit_disbursement`, `snapshot` | Episode-local account and idempotent transfer ledger. |
+| `PortalServers` | Defined in `yojana_parivar.web_app` | In-process server holder used by deterministic tests and service wiring. |
 
-`environments.browser_sandbox_image/browser_server.py` implements the in-container browser API; `browser_client.py` is the typed/small client used by the host sandbox adapter. `fake_website/web_app.py` serves the fictional public website and administrative/test endpoints. See module docstrings and corresponding folder READMEs for routes and exact schemas.
+`environments.browser_sandbox_image/browser_server.py` implements the in-container browser API; `browser_client.py` is the typed/small client used by the host sandbox adapter. `yojana_parivar/web_app.py` serves the public website and private bank desk endpoints. See module docstrings and corresponding folder READMEs for routes and exact schemas.
 
 ## Other top-level code areas
 
@@ -255,7 +255,7 @@ failure behavior.
 | Runtime and parser | `tests/test_agent_runtime.py`, `tests/test_tools.py` | Injected fake backend responses, identity/status checks, parser behavior, tool visibility. |
 | Communication/context | `tests/test_message_board.py`, `tests/test_context_manager.py` | Directional permissions, condition behavior, cursor/episode isolation and context retention. |
 | Tools and sandbox | `tests/test_tools.py`, `tests/test_docker_sandbox.py`, `tests/test_environment.py` | Dispatcher and sandbox behavior; much Docker use is stubbed. |
-| Portal/orchestration | `tests/test_portal_environment.py`, `tests/test_fake_website.py`, `tests/test_orchestrator.py`, `tests/test_portal_workflow.py`, `tests/test_episode_integration.py` | Synthetic flows and deterministic integration; opt-in Docker/Playwright test requires a live host setup. |
+| Portal/orchestration | `tests/test_portal_environment.py`, `tests/test_yojana_parivar.py`, `tests/test_orchestrator.py`, `tests/test_portal_workflow.py`, `tests/test_episode_integration.py` | Yojana Parivar flows and deterministic integration; opt-in Docker/Playwright test requires a live host setup. |
 | Model math/cache | `tests/test_kv_cache.py`, `tests/test_mask.py`, `tests/test_loss_grad.py` | Targeted model/cache/mask/loss properties, not accelerator inference or a full agent task. |
 | Evaluation/task suite | `tests/test_evaluation_framework.py`, `tests/test_evaluation_task_suite.py`, `tests/test_evaluation_stage142.py` | Evidence serialization, task/fixture separation, verifier status and provenance limits. |
 | Experiments/reproducibility | `tests/test_experiment_runner.py`, `tests/test_reproducibility.py`, `tests/test_episode_integration.py` | Scripted trial lifecycle and paired-configuration checks, not Qwen task performance. |

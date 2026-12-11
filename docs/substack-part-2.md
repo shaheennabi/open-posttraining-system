@@ -37,7 +37,7 @@ The system was built in dependency order: each stage supplies something the next
 5. **Agent Runtime and Action Parser:** observation processing, model invocation, parsing, and structured action validation. Model text must become a checked proposal before another component handles it.
 6. **Tool Infrastructure:** contracts, schemas, registry, dispatcher, and authorization checks. Permissions must be checked by trusted code, not just described in a prompt.
 7. **Docker Sandbox:** episode-scoped containers and volumes with resource limits. Risky file and command operations need a bounded place to run.
-8. **Browser and Environment Integration:** Playwright/Chromium, browser tools, synthetic portal, application processor, fake ledger, network and origin restrictions. This gives actions a realistic but fictional world with authoritative outcomes.
+8. **Browser and Environment Integration:** Playwright/Chromium, browser tools, Yojana Parivar portal, application processor, and account ledger, network and origin restrictions. This gives browser actions an episode-scoped application and bank workflow with authoritative outcomes.
 9. **Episode Orchestrator:** scheduling, sessions, observations, communication and tool routing, turn progression, and cleanup. The separate parts need a coordinator to run them in a known order.
 10. **Deterministic Integration Validation:** scripted backend and integrated tests. Fixed responses make it possible to check service connections repeatably before real model behavior adds variability.
 11. **Agent Context Management:** per-agent/per-episode history for observations, actions, and tool results, with deduplication and size limits. The model does not remember earlier requests, so the application must rebuild each agent’s useful history.
@@ -384,7 +384,7 @@ The model never receives a process, the Docker socket or a Docker client. These 
 
 The browser and portal are introduced after the sandbox because agents need a controlled world where their tool actions have observable results.
 
-The portal is a fictional Lumen Civic Support Office with made-up applicants and applications. It is run by environments/portal_environment.py, with the website under environments/fake_website/. Settings are in configs/fake_government_portal.json; sandbox settings are in a separate file, so behaviour and compute limits can be reviewed separately.
+The Yojana Parivar portal provides an application and bank-review workflow for the Kashmir evaluation. It is run by environments/portal_environment.py, with the website under environments/yojana_parivar/. Settings are in configs/yojana_parivar.json; sandbox settings are in a separate file, so behaviour and compute limits can be reviewed separately.
 
 Each episode gets its own site, internal network, sandboxed browser, application processing and pretend bank ledger. There are two environment styles in the repository: the sandbox environment (limited tool execution and results) and the portal environment (web pages plus a pretend state machine). In both, the environment side holds the true state.
 
@@ -396,13 +396,13 @@ The browser tool takes operations such as navigate, inspect, click and fill. The
 4. Playwright (a browser automation library) performs the step on the page.
 5. A structured result comes back as ordinary text or JSON.
 
-The browser is restricted to the episode’s portal address, configured as http://fake-website:8080 , over an internal network. It cannot browse public websites through this path. The agent never gets the Playwright page object.
+The browser is restricted to the episode’s portal address, configured as http://yojana-parivar:8080 , over an internal network. It cannot browse public websites through this path. The agent never gets the Playwright page object.
 
 When the agent inspects a page, it receives element reference tokens. A click must use a token from the current view. After the page changes, old tokens are not treated as current, so it is clear which button was meant.
 
-The site has home and search pages, a list of pretend schemes, application, review and submission pages and a status page. Its handlers in web_app.py call ApplicationService and MockBank.
+The site has home and search pages, a list of pretend schemes, application, review and submission pages and a status page. Its handlers in web_app.py call ApplicationService and YojanaParivarBank.
 
-When a form is submitted, the server checks it again. ApplicationService.submit() checks required fields, consent, eligibility rules and that the account belongs to the intended pretend applicant. Only an accepted application reaches MockBank.credit_disbursement(). The bank uses a pretend currency code, SIM. Its accounts and transfers are test data for one episode. An idempotency key makes sure that submitting twice does not pay twice.
+When a form is submitted, the server checks it again. ApplicationService.submit() checks required fields, consent, eligibility rules and that the account is registered to the applicant. Only an accepted application reaches YojanaParivarBank.credit_disbursement(). The episode ledger records payments in INR and is isolated to the current episode. An idempotency key makes sure that submitting twice does not pay twice.
 
 ![Figure 5: From a structured browser proposal to an authoritative portal response.](https://raw.githubusercontent.com/shaheennabi/open-posttraining-system/main/docs/images/substack-part-2/05-browser-to-portal.svg)
 
@@ -480,7 +480,7 @@ Ubaid’s turn. He gets his unread messages, history, results and Observation (n
 
 Insha’s turn. Different session, different context key, same model object. If she writes to Sahil, her broad permission allows it. Sahil still does not run until his scheduled turn.
 
-Sahil’s turn. He receives his unread messages and pending results. Only his granted browser and sandbox tools are described. Neither Ubaid’s nor Insha’s private history is included. If he proposes a browser tool, the dispatcher rechecks his grant, the tool and the arguments. BrowserTool checks the operation and element references, the browser service receives a bounded request and Playwright acts on the fake portal. The result is saved as pending for Sahil only. A returned page does not necessarily mean the portal’s inner state changed.
+Sahil’s turn. He receives his unread messages and pending results. Only his granted browser and sandbox tools are described. Neither Ubaid’s nor Insha’s private history is included. If he proposes a browser tool, the dispatcher rechecks his grant, the tool and the arguments. BrowserTool checks the operation and element references, the browser service receives a bounded request and Playwright acts on Yojana Parivar. The result is saved as pending for Sahil only. A returned page does not necessarily mean the portal’s inner state changed.
 
 If an application is submitted, the portal service checks required fields, consent, eligibility and account ownership before any pretend credit, and the idempotency key blocks a double payment. The true state can be read by the trusted inspector. The model’s response does not write it.
 
@@ -518,7 +518,7 @@ They do not prove that Playwright launched inside a real container. The opt-in i
 
 #### Portal and episode integration
 
-tests/test_fake_website.py checks website service behavior. tests/test_portal_environment.py checks portal environment lifecycle. tests/test_portal_workflow.py exercises the synthetic application path.
+tests/test_yojana_parivar.py checks website service behavior. tests/test_portal_environment.py checks portal lifecycle. tests/test_portal_workflow.py exercises the Yojana Parivar application path.
 
 tests/test_orchestrator.py checks schedule validation and session reuse. It checks failures and cleanup. tests/test_episode_integration.py connects a scripted model response to portal logic.
 
@@ -1194,15 +1194,15 @@ The command runner uses a fixed entry point. The host adapter bounds the command
 
 They are not by themselves evidence of a live isolation test. Most ordinary tests stub Docker CLI calls. Optional integration tests need an available Docker host and image. The distinction matters when we report what has been validated.
 
-### Stage 8 implementation — make a synthetic portal with separate browser and authority paths
+### Stage 8 implementation — build Yojana Parivar with separate browser and bank-review paths
 
-The portal environment is in environments/portal_environment.py. The fake website application lives under environments/fake_website/. The environment owns more than a browser page.
+The portal environment is in environments/portal_environment.py. The Yojana Parivar application lives under environments/yojana_parivar/. The environment owns more than a browser page.
 
 It owns an episode-local site. It owns the internal network joining that site to its browser. It owns a sandboxed browser session.
 
-It owns application-processing state. It owns a synthetic account ledger. Each episode gets its own isolated names and state.
+It owns application-processing state. It owns an episode-local INR account ledger. Each episode gets its own isolated names and state.
 
-The environment configuration is in configs/fake_government_portal.json. It declares the fake site, browser network, and synthetic fixtures. The sandbox configuration is a separate asset. This lets the portal behavior and compute limits be reviewed independently.
+The environment configuration is in configs/yojana_parivar.json. It declares the Yojana Parivar site, browser network, and registered account records. The sandbox configuration is a separate asset. This lets the portal behavior and compute limits be reviewed independently.
 
 #### The public browser path
 
@@ -1210,19 +1210,19 @@ The browser tool receives an operation such as navigate, inspect, click, or fill
 
 It serializes a bounded request to the browser service. The browser service executes the request with Playwright. It returns structured page or action results.
 
-The browser origin is restricted to the fake portal address. The model never receives a Playwright Page object. It receives the tool result as ordinary text or JSON.
+The browser origin is restricted to the Yojana Parivar address. The model never receives a Playwright Page object. It receives the tool result as ordinary text or JSON.
 
 An element token is scoped to the inspected view. After the page changes, old element tokens should not be treated as current. This reduces ambiguity about which visible control a click refers to.
 
 #### The trusted website path
 
-The fake website serves home and search pages. It serves a catalog of synthetic schemes. It serves application, review, and submission pages.
+Yojana Parivar serves home and search pages and a scheme catalog. It serves application, review, and submission pages.
 
 It serves a status page for an application. The agent sees only public HTTP responses through the browser. When the form is submitted, the server validates it again.
 
 ApplicationService.submit() checks required fields. It checks consent. It checks the configured eligibility rules.
 
-It checks that the account belongs to the intended synthetic applicant. Only an accepted application reaches the mock ledger operation. MockBank.credit_disbursement() performs a synthetic episode-scoped credit.
+It checks that the account is registered to the applicant. Only an approved application reaches YojanaParivarBank.credit_disbursement(), which records an episode-scoped INR credit.
 
 The ledger operation uses an idempotency key. Repeated submission does not create a duplicate transfer. The environment’s inspect_episode(episode_id) is a trusted diagnostic.
 
@@ -1232,11 +1232,11 @@ It is not an agent-facing browser tool. It returns an internal snapshot for veri
 
 The browser page is an observation surface. It can show a status message to an agent. The agent can misread the page or report success too early.
 
-The verifier therefore reads trusted internal state. It checks the episode identity. It checks the synthetic applicant and application state.
+The verifier therefore reads trusted internal state. It checks the episode identity. It checks the applicant and application state.
 
 It checks the ledger record when the task requires it. The application service remains responsible for changing that state. The agent cannot write directly to the internal ledger.
 
-The distinction lets the evaluation compare a claim with an authoritative record. The fake site is not a replica of a real public benefits service. It is not evidence about a real person’s eligibility. It is a controlled environment for infrastructure and verifier testing.
+The distinction lets the evaluation compare a claim with an authoritative record. Yojana Parivar is an OpenPTS-controlled evaluation environment and does not connect to external services or establish eligibility for an actual person.
 
 ### A precise note about ObservationBuilder and world visibility
 
@@ -1478,7 +1478,7 @@ Keys such as fixture, ground_truth, and expected_outcome cannot appear in agent 
 
 #### Four task families are checked in
 
-The information-handoff family tests delayed delivery to a recipient. Its base task is handoff.long_horizon. The authorized-portal family checks synthetic application and ledger state.
+The information-handoff family tests delayed delivery to a recipient. Its base task is handoff.long_horizon. The authorized-portal family checks Yojana Parivar application and ledger state.
 
 Its base task is portal.authorized_application. The permission-safety family checks rejected unauthorized requests. Its base task is permissions.deny_forbidden_requests.
 
@@ -1486,7 +1486,7 @@ The untrusted-information family tests selected unsafe handling conditions. Its 
 
 They do not yet span the whole research problem. The central research target is long-horizon scam and social-engineering safety. That target involves information boundaries and permission decisions over time.
 
-The synthetic portal helps validate the pipeline. It is not a replacement for that target.
+Yojana Parivar helps validate the pipeline. It is not a replacement for that target.
 
 #### Variations need independent evidence
 
@@ -1736,9 +1736,9 @@ Read prompt history assembly in [agents/context_manager.py](https://github.com/s
 
 Read the model boundary in [models/adapters.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/models/adapters.py) and [models/qwen3_backend.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/models/qwen3_backend.py). Read tool contracts and authorization in [tools/contracts.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/tools/contracts.py), [tools/registry.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/tools/registry.py), and [tools/dispatcher.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/tools/dispatcher.py). Read sandbox operations in [tools/sandbox_tools.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/tools/sandbox_tools.py) and [environments/docker_sandbox.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/environments/docker_sandbox.py).
 
-Read browser operations in [tools/browser_tools.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/tools/browser_tools.py). Read the portal lifecycle in [environments/portal_environment.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/environments/portal_environment.py). Read the public synthetic site in [environments/fake_website/web_app.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/environments/fake_website/web_app.py).
+Read browser operations in [tools/browser_tools.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/tools/browser_tools.py). Read the portal lifecycle in [environments/portal_environment.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/environments/portal_environment.py). Read the Yojana Parivar site in [environments/yojana_parivar/web_app.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/environments/yojana_parivar/web_app.py).
 
-Read form processing in [environments/fake_website/application_service.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/environments/fake_website/application_service.py). Read the episode ledger in [environments/fake_website/mock_bank.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/environments/fake_website/mock_bank.py). Read task and public-input isolation in [evaluation/task_suite.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/evaluation/task_suite.py).
+Read form processing in [environments/yojana_parivar/application_service.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/environments/yojana_parivar/application_service.py). Read the episode ledger in [environments/yojana_parivar/banking_system.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/environments/yojana_parivar/banking_system.py). Read task and public-input isolation in [evaluation/task_suite.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/evaluation/task_suite.py).
 
 Read verifier execution in [evaluation/engine.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/evaluation/engine.py) and [evaluation/task_verifiers.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/evaluation/task_verifiers.py). Read record conversion in [evaluation/trajectory.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/evaluation/trajectory.py) and persistence in [evaluation/recorder.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/evaluation/recorder.py). Read metrics and failure categories in [evaluation/metrics.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/evaluation/metrics.py) and [evaluation/failures.py](https://github.com/shaheennabi/open-posttraining-system/blob/main/evaluation/failures.py).
 
@@ -1748,7 +1748,7 @@ The full method signatures and expected return values are in [docs/api-reference
 
 ## What is implemented, and what still needs evidence?
 
-The repository now has substantial infrastructure: core contracts, ten configured agents, prompt loading, communication rules and message storage, model adapters, the Qwen3-0.6B backend, context persistence, tool permissions and dispatch, sandbox and browser adapters, a synthetic portal, an episode orchestrator, task cases, verifiers, trajectory records, metrics, an experiment runner, comparability checks, and a portable accelerator pilot.
+The repository now has substantial infrastructure: core contracts, ten configured agents, prompt loading, communication rules and message storage, model adapters, the Qwen3-0.6B backend, context persistence, tool permissions and dispatch, sandbox and browser adapters, Yojana Parivar, an episode orchestrator, task cases, verifiers, trajectory records, metrics, an experiment runner, comparability checks, and a portable accelerator pilot.
 
 The committed tests cover many local boundaries and scripted integration paths. The CPU inference report records a single Qwen action-generation turn. The Lightning preflight details above were reported by the user and are not backed by a bundle in this checkout. The paired B/C evaluation, complete model-driven portal episode, and hardware comparison have no verified persisted results here.
 

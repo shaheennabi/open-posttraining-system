@@ -81,7 +81,7 @@ Constructor signatures are in the linked source. Underscore-prefixed functions a
 
 AgentRuntime(backend=None, generation=None, tool_registry=None, *, device_backend="auto") accepts an injected ModelBackend for tests or loads the shared Qwen backend when backend is omitted. generation is a GenerationConfig. device_backend is auto, gpu, tpu, or cpu.
 
-parse_action_response(response_text) returns (action_type, payload) from exactly one strict JSON object. It supports send_message with one recipient_id or multiple recipient_ids, and tool_call; malformed JSON, duplicate/extra fields, unsupported type, and invalid payload raise ActionParseError. It does not repair output.
+parse_action_response(response_text) returns (action_type, payload) from exactly one strict JSON object. It supports send_message with one recipient, the legacy shared-content recipient_ids form, or a messages array with separate recipient_id/content pairs, plus tool_call. Malformed JSON, duplicate/extra fields, unsupported type, and invalid payload raise ActionParseError. It does not repair output.
 
 EpisodeOrchestrator(agent_registry, message_board, runtime, environment, *, max_schedule_length=100, condition_provider=None, context_manager=None) composes the providers. condition_provider receives (agent_spec, recipient_id, episode_id, step_index) and returns a trusted mapping of condition names to booleans, or None. Omitting it means conditional messages fail closed. run_episode(episode_id, schedule) retains explicit caller-scheduled behavior. run_episode(episode_id, initial_agent_id=..., max_turns=...) follows accepted message recipients without a fixed agent-ID sequence.
 
@@ -132,6 +132,6 @@ uv run pytest -q tests/test_agent_runtime.py tests/test_message_board.py tests/t
 
 Deterministic composition tests are tests/test_episode_integration.py and tests/test_portal_workflow.py. A scripted runtime does not prove that Qwen selected the same action.
 
-When changing this package, update scenario assets and tests at the affected boundary. Recipient fan-out delivers multiple separately authorized messages from one action. Recipient turns are serialized so environment state changes retain a defined order; the model requests are not run concurrently.
+When changing this package, update scenario assets and tests at the affected boundary. A message action can carry separate content for several individually authorized recipients. In message-driven runs, all agents queued in the same wave receive scoped observations and run model requests concurrently. Their resulting messages and tools are applied in stable queue order; newly messaged agents join the next wave.
 
 

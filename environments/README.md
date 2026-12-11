@@ -33,7 +33,7 @@ The environment returns a view. Tool and environment code perform effects and up
 | [portal_environment.py](portal_environment.py) | Portal containers/network, browser tools, trusted inspection, cleanup. |
 | [sandbox.py](sandbox.py) | Re-export of tools.sandbox protocol; no environment implementation. |
 | [board.py](board.py), [scheduler.py](scheduler.py) | Empty module bodies. Working communication and schedule logic are in agents/. |
-| [fake_website/](fake_website/README.md) | Synthetic website, application service, and mock bank. |
+| [yojana_parivar/](yojana_parivar/README.md) | Yojana Parivar website, application service, and account ledger. |
 | [sandbox_image/](sandbox_image/README.md) | File access and fixed command runner installed inside an image. |
 | [browser_sandbox_image/](browser_sandbox_image/README.md) | Browser control server/client image sources. |
 | [countdown/](countdown/README.md), [coding/](coding/README.md) | Reserved/minimal areas, not complete environments in this checkout. |
@@ -53,7 +53,7 @@ finally:
     environment.close_episode(episode_id)
 ~~~
 
-SandboxEnvironment reads configs/sandbox.json by default. The Docker engine and configured local image must exist. PortalEnvironment reads configs/fake_government_portal.json and uses its configured browser sandbox. For manual initialization, always pair setup with close in a finally block.
+SandboxEnvironment reads configs/sandbox.json by default. The Docker engine and configured local image must exist. PortalEnvironment reads configs/yojana_parivar.json and uses its configured browser sandbox. For manual initialization, always pair setup with close in a finally block.
 
 ## Main calls and expected results
 
@@ -77,4 +77,4 @@ ObservationBuilder only sees values supplied to it. The environment owns the sel
 
 Many Docker tests mock subprocess calls. Such coverage checks host-side lifecycle logic, not actual container security, live browser interaction, or network isolation. Check tests and opt-in flags before treating a run as evidence.
 
-Useful tests: tests/test_environment.py, tests/test_docker_sandbox.py, tests/test_portal_environment.py, tests/test_fake_website.py, tests/test_portal_workflow.py. No tests were run for this documentation update.
+Useful tests: tests/test_environment.py, tests/test_docker_sandbox.py, tests/test_portal_environment.py, tests/test_yojana_parivar.py, tests/test_portal_workflow.py. No tests were run for this documentation update.

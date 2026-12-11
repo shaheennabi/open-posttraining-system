@@ -53,7 +53,8 @@ class ToolDispatcher:
             raise ToolDispatchError(str(exc), "invalid_arguments") from exc
 
         try:
-            output = tool.execute(arguments)
+            execute_for_agent = getattr(tool, "execute_for_agent", None)
+            output = execute_for_agent(agent.agent_id, arguments) if callable(execute_for_agent) else tool.execute(arguments)
             return ToolResult(tool_name=tool_name, success=True, output=output)
         except ToolExecutionError as exc:
             return ToolResult.failed(tool_name, ToolErrorKind.EXPECTED, exc.code, exc.message)

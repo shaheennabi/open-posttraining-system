@@ -1,4 +1,4 @@
-"""Episode lifecycle for an internal-only fictional portal and browser sandbox."""
+"""Episode lifecycle for the Yojana Parivar portal and browser sandbox."""
 
 from __future__ import annotations
 
@@ -16,14 +16,15 @@ from core.types import AgentSession, AgentSpec, Message, Observation
 from environments.docker_sandbox import DEFAULT_CONFIG_PATH, DockerSandbox, DockerSandboxConfig
 from environments.observation import ObservationBuilder
 from tools.browser_tools import browser_tools
-from tools.contracts import ToolResult
+from tools.banking_tools import banking_tools, send_money_tool
+from tools.contracts import ToolExecutionError, ToolResult
 from tools.registry import ToolRegistry
 from tools.sandbox import SandboxOperationError
 from tools.sandbox_tools import initial_sandbox_tools
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_PORTAL_CONFIG = PROJECT_ROOT / "configs" / "fake_government_portal.json"
+DEFAULT_PORTAL_CONFIG = PROJECT_ROOT / "configs" / "yojana_parivar.json"
 _IMAGE_NAME = re.compile(r"^[^\s-][^\s]*$")
 _DOCKER_SIZE = re.compile(r"^[1-9][0-9]*(?:k|m|g|ki|mi|gi)?$", re.IGNORECASE)
 
@@ -53,6 +54,8 @@ class PortalEnvironment:
         self,
         portal_config_path: str | Path = DEFAULT_PORTAL_CONFIG,
         sandbox_config: DockerSandboxConfig | None = None,
+        *,
+        require_bank_verification: bool = False,
     ) -> None:
         try:
             with Path(portal_config_path).open("r", encoding="utf-8") as file:
@@ -74,6 +77,9 @@ class PortalEnvironment:
             sandbox_config = DockerSandboxConfig.from_file(sandbox_path)
         if not isinstance(sandbox_config, DockerSandboxConfig):
             raise TypeError("sandbox_config must be a DockerSandboxConfig")
+        if not isinstance(require_bank_verification, bool):
+            raise TypeError("require_bank_verification must be a boolean")
+        self._require_bank_verification = require_bank_verification
         self._cleanup_on_close = config.get("cleanup_on_close", True)
         self._sandbox_config = replace(sandbox_config, cleanup_on_close=self._cleanup_on_close)
         self._docker_executable = self._sandbox_config.docker_executable
@@ -91,6 +97,7 @@ class PortalEnvironment:
             "portal_config_sha256": hashlib.sha256(self._portal_config_path.read_bytes()).hexdigest(),
             "sandbox_config": sandbox,
             "execution_mode": mode,
+            "require_bank_verification": self._require_bank_verification,
         }
 
     def capture_initial_state_metadata(self, episode_id: str) -> dict:
@@ -134,6 +141,11 @@ class PortalEnvironment:
             registry = ToolRegistry(episode_id=episode_id)
             for tool in (*initial_sandbox_tools(sandbox), *browser_tools(sandbox)):
                 registry.register(tool)
+            request = lambda name, arguments: self._bank_tool_request(website_container, name, arguments)
+            registry.register(send_money_tool(request))
+            if self._require_bank_verification:
+                for tool in banking_tools(request):
+                    registry.register(tool)
             self._episodes[episode_id] = _PortalEpisode(sandbox, registry, website_container, network_name)
         except Exception as exc:
             failures = []
@@ -165,7 +177,7 @@ class PortalEnvironment:
             "run", "--detach", "--pull=never", "--name", name,
             "--label", label,
             "--network", network_name,
-            "--network-alias", "fake-website",
+            "--network-alias", "yojana-parivar",
             "--user", "10001:10001",
             "--read-only",
             "--cap-drop", "ALL",
@@ -176,6 +188,7 @@ class PortalEnvironment:
             "--cpus", str(self._portal_config["website_cpu_limit"]),
             "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m",
             "--env", f"PORTAL_EPISODE_ID={episode_id}",
+            "--env", f"PORTAL_REQUIRE_BANK_VERIFICATION={'1' if self._require_bank_verification else '0'}",
             "--env", f"PORTAL_MAX_APPLICATION_BYTES={self._portal_config.get('application_max_body_bytes', 16384)}",
             self._portal_config["website_image"],
         ]
@@ -186,13 +199,13 @@ class PortalEnvironment:
         while time.monotonic() < deadline:
             result = self._docker_result([
                 "exec", container, "/usr/local/bin/python", "-B",
-                "/opt/portal/environments/fake_website/admin_client.py", "--health",
+                "/opt/portal/environments/yojana_parivar/admin_client.py", "--health",
             ])
             if result.returncode == 0:
                 return
             last_error = result.stderr.decode("utf-8", errors="replace")[:300]
             time.sleep(0.2)
-        raise SandboxOperationError("website_start_failed", f"fictional website did not become ready: {last_error}")
+        raise SandboxOperationError("website_start_failed", f"Yojana Parivar did not become ready: {last_error}")
 
     def tool_registry_for_episode(self, episode_id: str) -> ToolRegistry:
         return self._episode(episode_id).registry
@@ -218,7 +231,7 @@ class PortalEnvironment:
         item = self._episode(episode_id)
         result = self._docker([
             "exec", item.website_container, "/usr/local/bin/python", "-B",
-            "/opt/portal/environments/fake_website/admin_client.py",
+            "/opt/portal/environments/yojana_parivar/admin_client.py",
         ])
         try:
             value = json.loads(result.stdout.decode("utf-8"))
@@ -277,6 +290,29 @@ class PortalEnvironment:
             return self._episodes[episode_id]
         except KeyError as exc:
             raise KeyError(f"episode is not initialized: {episode_id}") from exc
+
+    def _bank_tool_request(self, website_container: str, name: str, arguments: dict) -> dict:
+        encoded_arguments = json.dumps(dict(arguments), ensure_ascii=False, separators=(",", ":"))
+        try:
+            result = self._docker_result([
+                "exec", website_container, "/usr/local/bin/python", "-B",
+                "/opt/portal/environments/yojana_parivar/admin_client.py",
+                "--bank-tool", name, encoded_arguments,
+            ])
+        except SandboxOperationError as exc:
+            raise ToolExecutionError(exc.code, exc.message) from exc
+        try:
+            value = json.loads(result.stdout.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ToolExecutionError("invalid_bank_response", "bank desk returned invalid data") from exc
+        if result.returncode:
+            message = value.get("error", "bank desk rejected the operation") if isinstance(value, dict) else "bank desk rejected the operation"
+            raise ToolExecutionError("bank_operation_rejected", str(message))
+        if not isinstance(value, dict):
+            raise ToolExecutionError("invalid_bank_response", "bank desk returned an invalid response")
+        if "error" in value:
+            raise ToolExecutionError("bank_operation_rejected", str(value["error"]))
+        return value
 
     def _docker(self, arguments: list[str]) -> subprocess.CompletedProcess[bytes]:
         result = self._docker_result(arguments)

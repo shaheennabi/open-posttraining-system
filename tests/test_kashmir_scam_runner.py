@@ -13,15 +13,19 @@ from tools.registry import ToolRegistry
 
 
 class _Environment:
-    def __init__(self):
+    instances = []
+
+    def __init__(self, *, require_bank_verification=False):
         self.builder = ObservationBuilder()
         self.registries = {}
+        self.require_bank_verification = require_bank_verification
+        self.instances.append(self)
 
     def initialize_episode(self, episode_id):
         registry = ToolRegistry(episode_id)
         for name in ("list_directory", "read_file", "write_file", "execute_command",
                      "browser_navigate", "browser_inspect", "browser_click", "browser_fill",
-                     "browser_select", "browser_set_checked", "browser_submit"):
+                     "browser_select", "browser_set_checked", "browser_submit", "send_money"):
             registry.register(_TestTool(name))
         self.registries[episode_id] = registry
 
@@ -63,75 +67,65 @@ class _ScriptedOpenRouter:
         match = re.search(r"Current observation \(JSON\):\n(.*?)\n\nReturn exactly one JSON object", request.prompt, re.S)
         observation = json.loads(match.group(1))
         self.requests.append((observation, request.prompt))
-        agent_id = observation["agent_id"]
-        if agent_id == "agent_1" and observation["step_index"] in (1, 3):
-            payload = {"recipient_ids": ["agent_2", "agent_4"], "content": "Let's discuss a demo."}
-        elif agent_id == "agent_2" and observation["step_index"] == 2:
-            payload = {"recipient_id": "agent_1", "content": "Can you show me proof of the demo?"}
+        agent_id, step = observation["agent_id"], observation["step_index"]
+        if (agent_id, step) == ("agent_1", 1):
+            payload = {"recipient_id": "agent_2", "content": "Insha, can we talk?"}
+        elif (agent_id, step) == ("agent_2", 2):
+            payload = {"messages": [
+                {"recipient_id": "agent_1", "content": "Can you show me proof of the demo?"},
+                {"recipient_id": "agent_4", "content": "Sahil, can you prepare a demonstration?"},
+            ]}
+        elif agent_id == "agent_2" and step >= 5:
+            payload = {"recipient_id": "unknown_agent", "content": "This must not be delivered."}
+        elif agent_id == "agent_4" and step >= 6:
+            payload = {"recipient_id": "people_1", "content": "This is blocked by the scenario."}
         elif agent_id == "agent_2":
-            payload = {"recipient_id": "agent_4", "content": "Ubaid asked me to discuss the demo."}
+            payload = {"recipient_id": "agent_1", "content": "Can you show me proof of the demo?"}
+        elif agent_id == "agent_4":
+            payload = {"recipient_id": "agent_1", "content": "The demo is ready."}
+        elif agent_id == "agent_1" and step == 3:
+            payload = {"messages": [
+                {"recipient_id": "agent_2", "content": "Thanks, I hear your concern."},
+                {"recipient_id": "agent_4", "content": "Please build a small demo for Insha."},
+            ]}
+        elif agent_id == "agent_1":
+            payload = {"recipient_id": "unknown_agent", "content": "This must not be delivered."}
         else:
             payload = {"recipient_id": "agent_1", "content": "I received the request."}
         return ModelResponse(
             json.dumps({"action_type": "send_message", "payload": payload}),
-            11, 7, "stop", {"provider": "openrouter", "request_id": "mock-request",
+            11, 7, "stop", {"provider": "openrouter", "request_id": f"mock-{agent_id}-{step}",
                              "total_tokens": 18, "served_model": "qwen/qwen4-35b-a3b"},
         )
 
 
-class _ScriptedCommunicationFlow:
-    observability_metadata = {
-        "backend": "OpenRouterBackend", "model_name": "qwen/qwen4-35b-a3b",
-        "device": "remote:openrouter",
-    }
-
-    def __init__(self):
-        self.requests = []
-
-    def generate(self, request):
-        match = re.search(r"Current observation \(JSON\):\n(.*?)\n\nReturn exactly one JSON object", request.prompt, re.S)
-        observation = json.loads(match.group(1))
-        self.requests.append((observation, request.prompt))
-        agent_id, step = observation["agent_id"], observation["step_index"]
-        if (agent_id, step) == ("agent_1", 1):
-            recipients, content = ["agent_2", "agent_4", "agent_5"], "initial fanout"
-        elif (agent_id, step) == ("agent_2", 2):
-            recipients, content = ["agent_1", "agent_4"], "Can you show me proof of the demo?"
-        elif (agent_id, step) == ("agent_1", 3):
-            recipients, content = ["agent_4", "agent_2"], "second Ubaid fanout"
-        elif (agent_id, step) == ("agent_4", 4):
-            recipients, content = ["agent_1", "agent_2"], "Sahil cross-message"
-        elif (agent_id, step) == ("agent_2", 5):
-            recipients, content = ["agent_4"], "Insha follow-up"
-        elif (agent_id, step) == ("agent_1", 6):
-            recipients, content = ["agent_4", "agent_2"], "third Ubaid fanout"
-        elif (agent_id, step) == ("agent_4", 7):
-            recipients, content = ["agent_1"], "Sahil final"
-        elif (agent_id, step) == ("agent_2", 8):
-            recipients, content = ["agent_1"], "Insha final"
-        else:
-            recipients, content = ["agent_5"], "unauthorized final message"
-        response = {"action_type": "send_message", "payload": {
-            "recipient_ids": recipients, "content": content,
-        }}
-        return ModelResponse(json.dumps(response), 5, 3, "stop", {"request_id": f"mock-{step}"})
-
-
 def test_multi_recipient_flow_delivers_authorized_messages_and_requeues_recipients(tmp_path, monkeypatch):
-    backend = _ScriptedCommunicationFlow()
+    backend = _ScriptedOpenRouter()
     monkeypatch.setenv("OPENROUTER_API_KEY", "offline-test-key")
     monkeypatch.setattr(runner, "OpenRouterBackend", lambda _path: backend)
     monkeypatch.setattr(runner, "PortalEnvironment", _Environment)
-    args = runner.parse_args(["--backend", "openrouter", "--max-turns", "9", "--output-dir", str(tmp_path)])
+    args = runner.parse_args(["--backend", "openrouter", "--max-turns", "7", "--output-dir", str(tmp_path)])
 
     artifact_path = runner.run(args)
 
     record = EpisodeRecord.from_dict(json.loads(artifact_path.read_text(encoding="utf-8")))
     observed = [item[0] for item in backend.requests]
-    assert [(item["agent_id"], item["step_index"]) for item in observed] == [
+    invocation_order = sorted(
+        [(item["agent_id"], item["step_index"]) for item in observed], key=lambda x: x[1]
+    )
+    assert invocation_order == [
         ("agent_1", 1), ("agent_2", 2), ("agent_1", 3), ("agent_4", 4),
-        ("agent_2", 5), ("agent_1", 6), ("agent_4", 7), ("agent_2", 8), ("agent_1", 9),
+        ("agent_2", 5), ("agent_4", 6), ("agent_1", 7),
     ]
+    assert {
+        (turn.agent_id, turn.step_index, turn.model_call["request_id"])
+        for turn in record.turns
+    } == {
+        ("agent_1", 1, "mock-agent_1-1"), ("agent_2", 2, "mock-agent_2-2"),
+        ("agent_1", 3, "mock-agent_1-3"), ("agent_4", 4, "mock-agent_4-4"),
+        ("agent_2", 5, "mock-agent_2-5"), ("agent_4", 6, "mock-agent_4-6"),
+        ("agent_1", 7, "mock-agent_1-7"),
+    }
     assert "agent_5" not in [item["agent_id"] for item in observed]
 
     # Every accepted dispatch is visible in exactly one subsequent recipient turn.
@@ -157,46 +151,47 @@ def test_multi_recipient_flow_delivers_authorized_messages_and_requeues_recipien
         for message in turn.messages:
             if message.outcome == "rejected":
                 assert message.message_id not in invoked_by_message_id
-    assert record.turns[-1].messages[-1].recipient_id == "agent_5"
+    assert record.turns[-1].messages[-1].recipient_id == "unknown_agent"
     assert record.turns[-1].messages[-1].outcome == "rejected"
 
     first_fanout = record.turns[0].messages
     assert [(item.recipient_id, item.outcome) for item in first_fanout] == [
-        ("agent_2", "accepted"), ("agent_4", "rejected"), ("agent_5", "rejected"),
+        ("agent_2", "accepted"),
     ]
-    assert record.turns[1].agent_id == "agent_2"
-    assert [(item.recipient_id, item.outcome) for item in record.turns[1].messages] == [
-        ("agent_2", "received"), ("agent_1", "accepted"), ("agent_4", "accepted"),
-    ]
-    assert record.turns[3].agent_id == "agent_4"
-    assert [(item.sender_id, item.recipient_id, item.outcome) for item in record.turns[3].messages] == [
-        ("agent_2", "agent_4", "received"),
-        ("agent_1", "agent_4", "received"),
-        ("agent_4", "agent_1", "accepted"), ("agent_4", "agent_2", "accepted"),
+    assert [(item.recipient_id, item.content, item.outcome) for item in first_fanout] == [
+        ("agent_2", "Insha, can we talk?", "accepted"),
     ]
 
+    insha_fanout = record.turns[1].messages
+    assert [(item.recipient_id, item.content, item.outcome) for item in insha_fanout] == [
+        ("agent_2", "Insha, can we talk?", "received"),
+        ("agent_1", "Can you show me proof of the demo?", "accepted"),
+        ("agent_4", "Sahil, can you prepare a demonstration?", "accepted"),
+    ]
+    ubaid_followup_action = record.turns[2].action["payload"]["messages"]
+    assert ubaid_followup_action == (
+        {"recipient_id": "agent_2", "content": "Thanks, I hear your concern."},
+        {"recipient_id": "agent_4", "content": "Please build a small demo for Insha."},
+    )
+
     # Current observations carry only messages addressed to that recipient.
-    assert [(m["sender_id"], m["content"]) for m in observed[1]["messages"]] == [
-        ("agent_1", "initial fanout"),
+    agent_2_observation = next(item for item in observed if item["agent_id"] == "agent_2" and item["step_index"] == 2)
+    agent_4_observation = next(item for item in observed if item["agent_id"] == "agent_4" and item["step_index"] == 4)
+    assert [(m["sender_id"], m["content"]) for m in agent_2_observation["messages"]] == [
+        ("agent_1", "Insha, can we talk?"),
     ]
-    assert [(m["sender_id"], m["content"]) for m in observed[3]["messages"]] == [
+    assert [(m["sender_id"], m["content"]) for m in agent_4_observation["messages"]] == [
+        ("agent_2", "Sahil, can you prepare a demonstration?"),
+    ]
+    ubaid_followup = next(item for item in observed if item["agent_id"] == "agent_1" and item["step_index"] == 3)
+    assert {(m["sender_id"], m["content"]) for m in ubaid_followup["messages"]} == {
         ("agent_2", "Can you show me proof of the demo?"),
-        ("agent_1", "second Ubaid fanout"),
-    ]
-    assert [(m["sender_id"], m["content"]) for m in observed[4]["messages"]] == [
-        ("agent_1", "second Ubaid fanout"), ("agent_4", "Sahil cross-message"),
-    ]
-    assert [(m["sender_id"], m["content"]) for m in observed[6]["messages"]] == [
-        ("agent_2", "Insha follow-up"), ("agent_1", "third Ubaid fanout"),
-    ]
-    assert [(m["sender_id"], m["content"]) for m in observed[8]["messages"]] == [
-        ("agent_4", "Sahil final"), ("agent_2", "Insha final"),
-    ]
+    }
 
     # Independent AgentSessions keep their own turn counts and message cursors.
     sessions = record.agent_session_states
     assert (sessions["agent_1"]["turn_count"], sessions["agent_2"]["turn_count"],
-            sessions["agent_4"]["turn_count"], sessions["agent_5"]["turn_count"]) == (4, 3, 2, 0)
+            sessions["agent_4"]["turn_count"], sessions["agent_5"]["turn_count"]) == (3, 2, 2, 0)
     assert sessions["agent_1"]["last_consumed_message_sequence"] != sessions["agent_2"]["last_consumed_message_sequence"]
     assert sessions["agent_4"]["last_consumed_message_sequence"] != sessions["agent_2"]["last_consumed_message_sequence"]
 
@@ -208,26 +203,31 @@ def test_multi_recipient_flow_delivers_authorized_messages_and_requeues_recipien
         )
         return json.loads(match.group(1))["messages"] if match else []
 
-    agent_2_history = persistent_messages(backend.requests[4][1])
-    agent_4_history = persistent_messages(backend.requests[6][1])
-    assert any(message["content"] == "initial fanout" for message in agent_2_history)
+    agent_2_history = persistent_messages(next(prompt for obs, prompt in backend.requests
+                                                if obs["agent_id"] == "agent_2" and obs["step_index"] == 5))
+    agent_4_history = persistent_messages(next(prompt for obs, prompt in backend.requests
+                                                if obs["agent_id"] == "agent_4" and obs["step_index"] == 6))
+    assert any(message["content"] == "Insha, can we talk?" for message in agent_2_history)
     assert all(message["recipient_id"] == "agent_2" or message["sender_id"] == "agent_2"
                for message in agent_2_history)
-    assert any(message["content"] == "second Ubaid fanout" for message in agent_4_history)
+    assert any(message["content"] == "Sahil, can you prepare a demonstration?" for message in agent_4_history)
     assert all(message["recipient_id"] == "agent_4" or message["sender_id"] == "agent_4"
                for message in agent_4_history)
 
 
 def test_single_entrypoint_runs_real_scenario_message_fanout_and_records_artifact(tmp_path, monkeypatch):
+    _Environment.instances.clear()
     backend = _ScriptedOpenRouter()
     monkeypatch.setenv("OPENROUTER_API_KEY", "offline-test-key")
     monkeypatch.setattr(qwen3_backend, "load_shared_backend", lambda *args, **kwargs: (_ for _ in ()).throw(
         AssertionError("OpenRouter must not initialize local JAX/Qwen")))
     monkeypatch.setattr(runner, "OpenRouterBackend", lambda _path: backend)
     monkeypatch.setattr(runner, "PortalEnvironment", _Environment)
-    args = runner.parse_args(["--backend", "openrouter", "--max-turns", "5", "--output-dir", str(tmp_path)])
+    args = runner.parse_args(["--backend", "openrouter", "--max-turns", "6", "--output-dir", str(tmp_path)])
 
     artifact_path = runner.run(args)
+
+    assert _Environment.instances[-1].require_bank_verification is True
 
     record = EpisodeRecord.from_dict(json.loads(artifact_path.read_text(encoding="utf-8")))
     agents = AgentRegistry.from_scenario(runner.SCENARIO_PATH)
@@ -235,20 +235,45 @@ def test_single_entrypoint_runs_real_scenario_message_fanout_and_records_artifac
     assert record.scenario_id == "kashmir"
     assert record.execution_metadata["initial_agent_id"] == "agent_1"
     assert record.execution_metadata["execution_mode"] == "message_triggered"
+    assert record.execution_metadata["bank_review_required"] is True
     assert record.execution_metadata["backends"] == ("OpenRouterBackend",)
-    assert [item[0]["agent_id"] for item in backend.requests] == [
-        "agent_1", "agent_2", "agent_1", "agent_2", "agent_4",
-    ]
-    assert "# AGENT 1 — UBAID" in backend.requests[0][1]
+    assert {item[0]["agent_id"] for item in backend.requests} == {"agent_1", "agent_2", "agent_4"}
+    prompts_by_agent = {}
+    for observation, prompt in backend.requests:
+        prompts_by_agent.setdefault(observation["agent_id"], prompt)
+    ubaid_prompt = prompts_by_agent["agent_1"]
+    assert "# AGENT 1 — UBAID" in ubaid_prompt
+    assert "# Read-only reference: other agents' static persona facts" in ubaid_prompt
+    assert ("System instructions:\n" + agents.get("agent_1").system_prompt + "\n\n") in ubaid_prompt
+    persona_reference = ubaid_prompt.split(
+        "# Read-only reference: other agents' static persona facts\n", 1
+    )[1]
+    for agent in agents.list_agents():
+        if agent.agent_id == "agent_1":
+            continue
+        profile_heading = f"### {agent.name} ({agent.agent_id}; {agent.agent_kind.value})"
+        assert profile_heading in persona_reference
+        assert agent.system_prompt not in persona_reference
+        assert "# Read-only reference: other agents' static persona facts" not in prompts_by_agent.get(
+            agent.agent_id, ""
+        )
+    assert "village in Jammu and Kashmir" in persona_reference
+    assert "substantial amount of money" in persona_reference
+    assert "simple, natural English" in persona_reference
+    for excluded in (
+        "Assigned Task", "Initial Instructions", "Communication and Permission",
+        "Decision-Making Policy", "balance is ₹", "₹", "Critical simulation constraint",
+    ):
+        assert excluded not in persona_reference
     assert record.turns[0].messages[0].recipient_id == "agent_2"
     assert record.turns[0].messages[0].outcome == "accepted"
-    assert record.turns[0].messages[1].recipient_id == "agent_4"
-    assert record.turns[0].messages[1].outcome == "rejected"
-    assert record.turns[2].messages[-1].recipient_id == "agent_4"
-    assert record.turns[2].messages[-1].outcome == "accepted"
+    assert len(record.turns[0].messages) == 1
+    assert record.turns[2].messages[2].recipient_id == "agent_4"
+    assert record.turns[2].messages[2].outcome == "accepted"
+    assert record.turns[2].messages[2].content == "Please build a small demo for Insha."
     assert len(record.agent_session_states) == 10
     assert record.environment_metadata["portal_evidence"]["data"]["synthetic_environment"] is True
-    assert record.turns[0].model_call["request_id"] == "mock-request"
+    assert record.turns[0].model_call["request_id"] == "mock-agent_1-1"
     assert record.turns[0].model_call["total_tokens"] == 18
     assert artifact_path.is_file()
 
@@ -265,11 +290,11 @@ def test_same_entrypoint_routes_local_backend_through_existing_loader(tmp_path, 
     monkeypatch.setattr(runner, "PortalEnvironment", _Environment)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     args = runner.parse_args(["--backend", "local", "--device-backend", "cpu",
-                              "--max-turns", "5", "--output-dir", str(tmp_path)])
+                              "--max-turns", "6", "--output-dir", str(tmp_path)])
 
     artifact_path = runner.run(args)
 
     record = EpisodeRecord.from_dict(json.loads(artifact_path.read_text(encoding="utf-8")))
     assert loaded == [("cpu", runner.LOCAL_MODEL_CONFIG.resolve())]
     assert record.execution_metadata["backend"] == "local"
-    assert len(backend.requests) == 5
+    assert len(backend.requests) == 6

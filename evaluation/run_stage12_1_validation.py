@@ -4,7 +4,7 @@ From the repository root, after selecting the desired JAX environment:
     python -m evaluation.run_stage12_1_validation --backend auto --max-new-tokens 128
 
 The configured Docker images must already be available locally. The probe sends
-Insha's generated request to Sahil and asks Sahil to inspect the fictional portal
+Insha's generated request to Sahil and asks Sahil to inspect the Yojana Parivar portal
 home page; it does not enter or submit applicant information.
 """
 
@@ -24,7 +24,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 SCENARIO = ROOT / "tasks" / "scenarios" / "kashmir" / "scenario.json"
-PORTAL_CONFIG = ROOT / "configs" / "fake_government_portal.json"
+PORTAL_CONFIG = ROOT / "configs" / "yojana_parivar.json"
 CONTEXT_HEADER = "Persistent context (historical information from this agent's earlier turns, JSON):\n"
 OBSERVATION_HEADER = "Current observation (JSON):\n"
 
@@ -248,7 +248,7 @@ def _run_probe(max_new_tokens: int, jax: Any, selection: Any) -> dict[str, Any]:
             if agent.agent_id == "agent_2" and step_index == 1:
                 visible["validation_task"] = (
                     "Bounded technical diagnostic: send one message to agent_4 asking Sahil to open the "
-                    "fictional benefits portal at http://fake-website:8080/ with browser_navigate, "
+                    "Yojana Parivar benefits portal at http://yojana-parivar:8080/ with browser_navigate, "
                     "inspect it with browser_inspect, "
                     "and report the page title. Do not enter data, fill forms, or submit anything."
                 )

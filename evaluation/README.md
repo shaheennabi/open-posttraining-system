@@ -439,9 +439,11 @@ to select a JAX device. Both modes use the same ten-agent evaluation flow.
 The runner loads `tasks/scenarios/kashmir/scenario.json` and all ten original
 prompts, starts Ubaid, and lets accepted messages trigger recipient turns
 through the existing registry, runtime, message board, and orchestrator. A
-single action can deliver to multiple individually authorized recipients.
-Turns are processed sequentially so the isolated portal and sandbox remain
-ordered. The runner uses the existing internal-only `PortalEnvironment`, sends
+single action can contain different text for multiple individually authorized
+recipients. All agents ready in a wave receive scoped observations and make
+model requests concurrently; resulting messages and tools are applied in stable
+queue order, with newly messaged agents in the next wave. Local JAX mode remains
+single-turn. The runner uses the existing internal-only `PortalEnvironment`, sends
 all participating model requests to `qwen/qwen4-35b-a3b`, and does no JAX,
 checkpoint, or accelerator setup.
 

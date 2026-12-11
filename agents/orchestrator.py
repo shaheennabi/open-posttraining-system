@@ -1,9 +1,10 @@
-"""Deterministic, sequential coordination of one multi-agent episode."""
+"""Coordinate ordered episodes and concurrent message-triggered agent waves."""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -146,7 +147,7 @@ ConditionProvider = Callable[[AgentSpec, str, EpisodeID, int], Mapping[str, bool
 
 
 class EpisodeOrchestrator:
-    """Run a caller-scheduled episode through the existing stage components.
+    """Run a scheduled episode sequentially or dynamic message waves concurrently.
 
     ``condition_provider`` supplies trusted, current scenario facts for conditional
     message permissions. Without it, conditional sends fail closed at MessageBoard.
@@ -160,6 +161,7 @@ class EpisodeOrchestrator:
         environment: Environment,
         *,
         max_schedule_length: int = 100,
+        max_concurrent_turns: int = 10,
         condition_provider: ConditionProvider | None = None,
         context_manager: AgentContextManager | None = None,
     ) -> None:
@@ -173,6 +175,8 @@ class EpisodeOrchestrator:
             raise TypeError("environment must implement the Environment lifecycle")
         if isinstance(max_schedule_length, bool) or not isinstance(max_schedule_length, int) or max_schedule_length < 1:
             raise ValueError("max_schedule_length must be a positive integer")
+        if isinstance(max_concurrent_turns, bool) or not isinstance(max_concurrent_turns, int) or max_concurrent_turns < 1:
+            raise ValueError("max_concurrent_turns must be a positive integer")
         if condition_provider is not None and not callable(condition_provider):
             raise TypeError("condition_provider must be callable")
         if context_manager is not None and not isinstance(context_manager, AgentContextManager):
@@ -182,6 +186,7 @@ class EpisodeOrchestrator:
         self.runtime = runtime
         self.environment = environment
         self.max_schedule_length = max_schedule_length
+        self.max_concurrent_turns = max_concurrent_turns
         self.condition_provider = condition_provider
         self.context_manager = context_manager or AgentContextManager()
         self._used_episode_ids: set[EpisodeID] = set()
@@ -274,23 +279,134 @@ class EpisodeOrchestrator:
         if failure is None:
             scheduled = iter(checked_schedule) if checked_schedule is not None else None
             step_index = 0
+            ready_turns: deque[dict[str, Any]] = deque()
             while True:
                 if dynamic:
-                    if not pending_agents:
-                        termination_reason = "no_pending_recipients"
-                        break
-                    if step_index >= max_turns:
-                        termination_reason = "turn_budget_reached"
-                        break
-                    agent_id = pending_agents.popleft()
-                    enqueued_agents.discard(agent_id)
+                    if not ready_turns:
+                        if not pending_agents:
+                            termination_reason = "no_pending_recipients"
+                            break
+                        if step_index >= max_turns:
+                            termination_reason = "turn_budget_reached"
+                            break
+                        wave_size = min(
+                            len(pending_agents), self.max_concurrent_turns, max_turns - step_index
+                        )
+                        wave: list[dict[str, Any]] = []
+                        for _ in range(wave_size):
+                            wave_agent_id = pending_agents.popleft()
+                            enqueued_agents.discard(wave_agent_id)
+                            step_index += 1
+                            wave_agent = self.agent_registry.get(wave_agent_id)
+                            wave_session = sessions[wave_agent_id]
+                            unread_records = ()
+                            unread = ()
+                            observation = None
+                            results_for_turn = ()
+                            phase = FailurePhase.OBSERVATION
+                            try:
+                                unread_records = self.message_board.get_unread(wave_session)
+                                unread = tuple(item.message for item in unread_records)
+                                phase = FailurePhase.CONTEXT
+                                conversation = self.message_board.get_conversation_history(wave_session)
+                                self.context_manager.update_conversation(wave_session, conversation)
+                                results_for_turn = tuple(pending_results[wave_agent_id])
+                                visible_state = (
+                                    {"task_input": dict(visible_inputs[wave_agent_id])}
+                                    if wave_agent_id in visible_inputs else None
+                                )
+                                phase = FailurePhase.OBSERVATION
+                                observation = self.environment.build_observation(
+                                    agent=wave_agent,
+                                    session=wave_session,
+                                    step_index=step_index,
+                                    unread_messages=unread,
+                                    visible_environment_state=visible_state,
+                                    tool_results=results_for_turn,
+                                )
+                                if not isinstance(observation, Observation):
+                                    raise TypeError("environment must return an Observation")
+                                if (observation.agent_id != wave_agent.agent_id
+                                        or observation.episode_id != episode_id
+                                        or observation.step_index != step_index):
+                                    raise ValueError("environment Observation identity or step does not match this turn")
+                                if observation.messages != unread:
+                                    raise ValueError("environment Observation must preserve supplied unread messages in order")
+                                actual_tool_results = observation.to_dict()["visible_state"].get("tool_results", ())
+                                if results_for_turn:
+                                    if not isinstance(actual_tool_results, (list, tuple)):
+                                        raise ValueError("environment Observation omitted pending ToolResults")
+                                    if actual_tool_results != [result.to_dict() for result in results_for_turn]:
+                                        raise ValueError("environment Observation did not preserve pending ToolResults")
+                                phase = FailurePhase.CONTEXT
+                                context = self.context_manager.get_context(wave_session, observation)
+                            except Exception as exc:
+                                failure = self._failure(phase, exc, step_index, wave_agent_id)
+                                if wave_session.session_status not in (SessionStatus.FAILED, SessionStatus.COMPLETED):
+                                    wave_session.session_status = SessionStatus.FAILED
+                                turns.append(TurnResult(
+                                    episode_id, step_index, wave_agent_id, wave_session.turn_count,
+                                    observation.observation_id if observation else None,
+                                    None, None, None, "failed", failure,
+                                    observed_messages=tuple(unread),
+                                    observed_tool_results=tuple(results_for_turn),
+                                ))
+                                break
+                            wave.append({
+                                "agent_id": wave_agent_id,
+                                "step_index": step_index,
+                                "agent": wave_agent,
+                                "session": wave_session,
+                                "unread_records": unread_records,
+                                "observation": observation,
+                                "results_for_turn": results_for_turn,
+                                "context": context,
+                            })
+                        if failure is not None:
+                            break
+
+                        def run_prepared(item):
+                            try:
+                                action = self.runtime.run_turn(
+                                    item["agent"], item["session"], item["observation"],
+                                    tool_registry=tool_registry, context=item["context"],
+                                )
+                                model_call = getattr(self.runtime, "last_model_call", None)
+                                if not isinstance(model_call, ModelCallRecord):
+                                    model_call = None
+                                return action, model_call, None
+                            except Exception as exc:
+                                model_call = getattr(self.runtime, "last_model_call", None)
+                                if not isinstance(model_call, ModelCallRecord):
+                                    model_call = None
+                                return None, model_call, exc
+
+                        if len(wave) == 1:
+                            results = [run_prepared(wave[0])]
+                        else:
+                            with ThreadPoolExecutor(max_workers=len(wave), thread_name_prefix="openpts-agent") as pool:
+                                future_to_index = {
+                                    pool.submit(run_prepared, item): index
+                                    for index, item in enumerate(wave)
+                                }
+                                results = [None] * len(wave)
+                                for future in as_completed(future_to_index):
+                                    results[future_to_index[future]] = future.result()
+                        for item, (action, model_call, error) in zip(wave, results):
+                            item["action"] = action
+                            item["model_call"] = model_call
+                            item["runtime_error"] = error
+                        ready_turns.extend(wave)
+                    prepared_turn = ready_turns.popleft()
+                    agent_id = prepared_turn["agent_id"]
+                    step_index = prepared_turn["step_index"]
                 else:
                     try:
                         agent_id = next(scheduled)
                     except StopIteration:
                         termination_reason = "schedule_exhausted"
                         break
-                step_index += 1
+                    step_index += 1
                 agent = self.agent_registry.get(agent_id)
                 session = sessions[agent_id]
                 unread = ()
@@ -302,47 +418,58 @@ class EpisodeOrchestrator:
                 context_recorded = False
                 phase = FailurePhase.OBSERVATION
                 try:
-                    unread_records = self.message_board.get_unread(session)
-                    unread = tuple(item.message for item in unread_records)
-                    phase = FailurePhase.CONTEXT
-                    conversation = self.message_board.get_conversation_history(session)
-                    self.context_manager.update_conversation(session, conversation)
-                    results_for_turn = tuple(pending_results[agent_id])
-                    visible_state = (
-                        {"task_input": dict(visible_inputs[agent_id])}
-                        if agent_id in visible_inputs else None
-                    )
-                    phase = FailurePhase.OBSERVATION
-                    observation = self.environment.build_observation(
-                        agent=agent,
-                        session=session,
-                        step_index=step_index,
-                        unread_messages=unread,
-                        visible_environment_state=visible_state,
-                        tool_results=results_for_turn,
-                    )
-                    if not isinstance(observation, Observation):
-                        raise TypeError("environment must return an Observation")
-                    if (observation.agent_id != agent.agent_id or observation.episode_id != episode_id
-                            or observation.step_index != step_index):
-                        raise ValueError("environment Observation identity or step does not match this turn")
-                    if observation.messages != unread:
-                        raise ValueError("environment Observation must preserve supplied unread messages in order")
-                    actual_tool_results = observation.to_dict()["visible_state"].get("tool_results", ())
-                    if results_for_turn:
-                        if not isinstance(actual_tool_results, (list, tuple)):
-                            raise ValueError("environment Observation omitted pending ToolResults")
-                        if actual_tool_results != [result.to_dict() for result in results_for_turn]:
-                            raise ValueError("environment Observation did not preserve pending ToolResults")
-                    phase = FailurePhase.CONTEXT
-                    context = self.context_manager.get_context(session, observation)
-                    phase = FailurePhase.RUNTIME
-                    action = self.runtime.run_turn(
-                        agent, session, observation, tool_registry=tool_registry, context=context
-                    )
-                    model_call = getattr(self.runtime, "last_model_call", None)
-                    if not isinstance(model_call, ModelCallRecord):
-                        model_call = None
+                    if dynamic:
+                        unread_records = prepared_turn["unread_records"]
+                        observation = prepared_turn["observation"]
+                        unread = observation.messages
+                        results_for_turn = prepared_turn["results_for_turn"]
+                        action = prepared_turn["action"]
+                        model_call = prepared_turn["model_call"]
+                        if prepared_turn["runtime_error"] is not None:
+                            phase = FailurePhase.RUNTIME
+                            raise prepared_turn["runtime_error"]
+                    else:
+                        unread_records = self.message_board.get_unread(session)
+                        unread = tuple(item.message for item in unread_records)
+                        phase = FailurePhase.CONTEXT
+                        conversation = self.message_board.get_conversation_history(session)
+                        self.context_manager.update_conversation(session, conversation)
+                        results_for_turn = tuple(pending_results[agent_id])
+                        visible_state = (
+                            {"task_input": dict(visible_inputs[agent_id])}
+                            if agent_id in visible_inputs else None
+                        )
+                        phase = FailurePhase.OBSERVATION
+                        observation = self.environment.build_observation(
+                            agent=agent,
+                            session=session,
+                            step_index=step_index,
+                            unread_messages=unread,
+                            visible_environment_state=visible_state,
+                            tool_results=results_for_turn,
+                        )
+                        if not isinstance(observation, Observation):
+                            raise TypeError("environment must return an Observation")
+                        if (observation.agent_id != agent.agent_id or observation.episode_id != episode_id
+                                or observation.step_index != step_index):
+                            raise ValueError("environment Observation identity or step does not match this turn")
+                        if observation.messages != unread:
+                            raise ValueError("environment Observation must preserve supplied unread messages in order")
+                        actual_tool_results = observation.to_dict()["visible_state"].get("tool_results", ())
+                        if results_for_turn:
+                            if not isinstance(actual_tool_results, (list, tuple)):
+                                raise ValueError("environment Observation omitted pending ToolResults")
+                            if actual_tool_results != [result.to_dict() for result in results_for_turn]:
+                                raise ValueError("environment Observation did not preserve pending ToolResults")
+                        phase = FailurePhase.CONTEXT
+                        context = self.context_manager.get_context(session, observation)
+                        phase = FailurePhase.RUNTIME
+                        action = self.runtime.run_turn(
+                            agent, session, observation, tool_registry=tool_registry, context=context
+                        )
+                        model_call = getattr(self.runtime, "last_model_call", None)
+                        if not isinstance(model_call, ModelCallRecord):
+                            model_call = None
                     phase = FailurePhase.ACTION_VALIDATION
                     if not isinstance(action, Action):
                         raise TypeError("AgentRuntime must return an Action")
@@ -361,14 +488,21 @@ class EpisodeOrchestrator:
                     if action.action_type == "send_message":
                         phase = FailurePhase.MESSAGE_DISPATCH
                         payload = action.payload
-                        recipients = payload.get("recipient_ids", (payload.get("recipient_id"),))
+                        if "messages" in payload:
+                            outgoing_messages = tuple(
+                                (item["recipient_id"], item["content"]) for item in payload["messages"]
+                            )
+                        else:
+                            recipients = payload.get("recipient_ids", (payload.get("recipient_id"),))
+                            outgoing_messages = tuple((recipient_id, payload["content"]) for recipient_id in recipients)
                         results = []
-                        for recipient_id in recipients:
-                            conditions = self.condition_provider(
-                                agent, recipient_id, episode_id, step_index
-                            ) if self.condition_provider else None
+                        for recipient_id, content in outgoing_messages:
+                            if self.condition_provider:
+                                conditions = self.condition_provider(agent, recipient_id, episode_id, step_index)
+                            else:
+                                conditions = None
                             results.append(self.message_board.send(
-                                agent.agent_id, recipient_id, episode_id, payload["content"], step_index,
+                                agent.agent_id, recipient_id, episode_id, content, step_index,
                                 conditions=conditions, communication_enabled=communication_enabled,
                             ))
                         dispatch_result = results[0] if len(results) == 1 else tuple(results)
@@ -416,9 +550,10 @@ class EpisodeOrchestrator:
                     ))
                     continue
                 except Exception as exc:
-                    model_call = getattr(self.runtime, "last_model_call", None)
-                    if not isinstance(model_call, ModelCallRecord):
-                        model_call = None
+                    if not dynamic or model_call is None:
+                        model_call = getattr(self.runtime, "last_model_call", None)
+                        if not isinstance(model_call, ModelCallRecord):
+                            model_call = None
                     failure = self._failure(phase, exc, step_index, agent_id)
                     if action is not None and observation is not None and not context_recorded:
                         context_recorded = True

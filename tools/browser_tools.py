@@ -19,7 +19,7 @@ class BrowserSession(Protocol):
 
 _DEFINITIONS = {
     "browser_navigate": (
-        "Open a page on the fictional government portal. Navigation is limited to that portal.",
+        "Open a page on the Yojana Parivar portal. Navigation is limited to that portal.",
         {"url": "string"}, ["url"],
     ),
     "browser_inspect": (
@@ -75,8 +75,8 @@ class BrowserTool:
             if len(url) > 2048:
                 raise ToolExecutionError("invalid_url", "browser URL exceeds the configured limit")
             parsed = urlsplit(url)
-            if (parsed.scheme, parsed.netloc) != ("http", "fake-website:8080") or parsed.username or parsed.password:
-                raise ToolExecutionError("blocked_origin", "browser navigation is limited to the fictional portal")
+            if (parsed.scheme, parsed.netloc) != ("http", "yojana-parivar:8080") or parsed.username or parsed.password:
+                raise ToolExecutionError("blocked_origin", "browser navigation is limited to Yojana Parivar")
         element_id = arguments.get("element_id")
         if element_id is not None and (not isinstance(element_id, str) or not _ELEMENT_ID.fullmatch(element_id)):
             raise ToolExecutionError("invalid_element_id", "element ID must come from the latest browser inspection")

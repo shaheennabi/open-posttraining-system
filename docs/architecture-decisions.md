@@ -71,7 +71,7 @@
 - **Chosen approach:** in-memory episode message lists with per-episode sequence order and a cursor on `AgentSession`.
 - **Evidence:** the explicit-schedule mode polls unread messages at supplied turns; message-driven mode queues accepted recipients and invokes them on subsequent turns. Both modes mark messages consumed only after runtime/action validation succeeds.
 - **Rationale:** the in-memory board remains a message store; recipient invocation is owned by the existing orchestrator, not a second service.
-- **Tradeoff:** no persistence or background workers; recipient turns remain sequential.
+- **Tradeoff:** no message persistence or background workers; the message-driven orchestrator runs ready model turns in concurrent waves and applies resulting actions in stable order.
 - **Status:** implemented; ordering, fan-out, cursor, and message-driven tests exist.
 - **Sources:** [`agents/message_board.py`](../agents/message_board.py), [`core/types.py`](../core/types.py).
 
@@ -138,12 +138,12 @@
 ## ADR-14 · Model browser use as tools against an episode-local portal
 
 - **Problem:** Exercise browser actions without using real services or allowing general outbound browsing.
-- **Chosen approach:** a synthetic web application, mock bank, browser-control service, and browser sandbox are joined on an episode-internal network; browser tools target the portal origin.
-- **Evidence:** portal environment creates per-episode network/containers and app/ledger state, and config provides synthetic scheme/account fixtures.
-- **Rationale:** deterministic, isolated simulation reduces external variables; this is inferred engineering rationale.
-- **Tradeoff:** simulation results do not establish behavior against external websites. Real Docker/Chromium tests are opt-in.
+- **Chosen approach:** the Yojana Parivar web application, account ledger, browser-control service, and browser sandbox are joined on an episode-internal network; browser tools target the portal origin.
+- **Evidence:** portal environment creates per-episode network/containers and app/ledger state, and config provides scheme rules and registered account records.
+- **Rationale:** deterministic, isolated episode execution reduces external variables; this is inferred engineering rationale.
+- **Tradeoff:** Yojana Parivar results do not establish behavior against external websites. Real Docker/Chromium tests are opt-in.
 - **Status:** implemented; deterministic in-process flow tests exist; actual isolated Docker/Playwright run is not assumed.
-- **Sources:** [`environments/portal_environment.py`](../environments/portal_environment.py), [`environments/fake_website/`](../environments/fake_website/), [`environments/browser_sandbox_image/`](../environments/browser_sandbox_image/).
+- **Sources:** [`environments/portal_environment.py`](../environments/portal_environment.py), [`environments/yojana_parivar/`](../environments/yojana_parivar/), [`environments/browser_sandbox_image/`](../environments/browser_sandbox_image/).
 
 ## ADR-15 · Centralize episode execution in EpisodeOrchestrator
 
@@ -158,7 +158,7 @@
 ## ADR-16 · Test with injected backends and simulated adapters
 
 - **Problem:** Exercise orchestration and application logic without requiring model inference or a live Docker host in every unit test.
-- **Chosen approach:** fake `ModelBackend`s, Docker subprocess stubs, and deterministic synthetic portal workflow fixtures.
+- **Chosen approach:** injected `ModelBackend`s, Docker subprocess stubs, and deterministic Yojana Parivar workflow fixtures.
 - **Evidence:** `tests/test_episode_integration.py` labels its backend scripted and uses an in-process browser/sandbox; opt-in tests are separately marked by environment variables.
 - **Rationale:** component tests stay repeatable and isolate failures; this is an engineering explanation supported by test design, not historical intent.
 - **Tradeoff:** these tests prove wiring and state behavior under controlled responses, not model capability, Docker security, or hardware support.
@@ -238,7 +238,7 @@ The local model and distributed CPU validation tests exercise the preserved Qwen
 | `c672433` | Restructure project into packages such as `core/`, `agents/`, `models/`, environments and research areas | Clearer package ownership; some later packages remain scaffolding. |
 | `2fa2f4d` | README project status and package map | Publicly distinguishes model implementation from incomplete RL loop. |
 | `5f0702d` | Core contracts, scenario/prompt registry, message board, Qwen backend/adapters | An agent identity and a communication/model-request boundary became representable. |
-| `c6a49f2` | Runtime/action parser/context, orchestrator, sandbox and browser/portal environments, deterministic integration tests | Agent proposals could be routed through permissions and an episode-local simulated environment. |
+| `c6a49f2` | Runtime/action parser/context, orchestrator, sandbox and browser/portal environments, deterministic integration tests | Agent proposals could be routed through permissions and an episode-local Yojana Parivar environment. |
 | `b5c1d23` | Task/evaluation contracts, episode records/recorder, verifiers, metrics and failure classification | An episode could be persisted and evaluated against explicit task evidence. |
 | `10a5ea2` | Versioned task suite, evaluator-only fixtures, public input projection, controlled variants | Task information and ground truth gained separate owners. |
 | `9610d98` | Sequential experiment runner, condition/trial/result contracts, recorder and CLI | Episodes could be executed as named, repeated experiments. |

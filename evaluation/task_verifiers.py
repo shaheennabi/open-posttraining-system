@@ -207,7 +207,7 @@ class PortalOutcomeVerifier(_TaskVerifier):
         amount = sum(item.get("amount", 0) for item in app_txns if isinstance(item.get("amount"), int))
         expected_count = ledger.get("transaction_count")
         expected_amount = ledger.get("credited_amount")
-        expected_currency = ledger.get("currency", "SIM")
+        expected_currency = ledger.get("currency", "INR")
         expected_account = ledger.get("destination_account_id")
         valid_entries = all(
             item.get("status") == "credited" and item.get("currency") == expected_currency

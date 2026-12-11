@@ -80,7 +80,10 @@ def test_run_turn_builds_action_and_updates_successful_session():
 def test_run_turn_accepts_a_multi_recipient_message_action():
     response = ModelResponse(json.dumps({
         "action_type": "send_message",
-        "payload": {"recipient_ids": ["agent_2", "agent_4"], "content": "shared update"},
+        "payload": {"messages": [
+            {"recipient_id": "agent_2", "content": "private update for Insha"},
+            {"recipient_id": "agent_4", "content": "separate update for Sahil"},
+        ]},
     }), 2, 3, "stop")
     backend = FakeBackend(response)
     runtime = AgentRuntime(backend)
@@ -88,8 +91,10 @@ def test_run_turn_accepts_a_multi_recipient_message_action():
 
     action = runtime.run_turn(spec, session, observation)
 
-    assert action.payload["recipient_ids"] == ("agent_2", "agent_4")
-    assert action.payload["content"] == "shared update"
+    assert action.payload["messages"] == (
+        {"recipient_id": "agent_2", "content": "private update for Insha"},
+        {"recipient_id": "agent_4", "content": "separate update for Sahil"},
+    )
 
 
 def test_prompt_lists_actual_recipient_ids_instead_of_a_placeholder():
@@ -104,8 +109,10 @@ def test_prompt_lists_actual_recipient_ids_instead_of_a_placeholder():
     prompt = AgentRuntime._build_model_input(agent, observation)
 
     assert 'Exact recipient IDs available to you: ["agent_2", "agent_4"]' in prompt
-    assert '"recipient_ids": ["agent_2"]' in prompt
-    assert '"recipient_ids": ["agent_id"]' not in prompt
+    assert '"recipient_id": "agent_2"' in prompt
+    assert '"recipient_id": "agent_id"' not in prompt
+    assert "a different message for this agent" in prompt
+    assert "trusted code does not interpret message text" in prompt
     assert "Some recipients are conditional" in prompt
 
 

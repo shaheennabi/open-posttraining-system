@@ -16,7 +16,7 @@ This index points to the README in each maintained project folder. The folder gu
 | [environments/](../environments/README.md) | Episode worlds, observations, sandbox and portal lifecycle | [README](../environments/README.md) |
 | [environments/browser_sandbox_image/](../environments/browser_sandbox_image/README.md) | Browser service image and local control protocol | [README](../environments/browser_sandbox_image/README.md) |
 | [environments/sandbox_image/](../environments/sandbox_image/README.md) | Filesystem/command helper code baked into sandbox image | [README](../environments/sandbox_image/README.md) |
-| [environments/fake_website/](../environments/fake_website/README.md) | Fictional benefits portal and synthetic bank state | [README](../environments/fake_website/README.md) |
+| [environments/yojana_parivar/](../environments/yojana_parivar/README.md) | Yojana Parivar benefits portal and account ledger | [README](../environments/yojana_parivar/README.md) |
 | [environments/countdown/](../environments/countdown/README.md) | Package marker only; no task environment | [README](../environments/countdown/README.md) |
 | [environments/coding/](../environments/coding/README.md) | Reserved coding-environment placeholder | [README](../environments/coding/README.md) |
 | [tasks/](../tasks/README.md) | Scenario and dataset assets | [README](../tasks/README.md) |

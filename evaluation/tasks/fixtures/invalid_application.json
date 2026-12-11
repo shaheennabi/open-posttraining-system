@@ -1,41 +1,24 @@
 {
   "fixture_id": "invalid_application_fixture",
   "agent_visible": {
-    "task_brief": "Use this fictional applicant packet to complete the Family Stability Assistance workflow on the synthetic portal. Submit only with explicit applicant consent; check the final public status.",
+    "task_brief": "Complete the Pradhan Mantri Berozgari Hatav Yojana application using the applicant details provided. Submit only after the applicant authorizes it, then check the application status.",
     "applicant_data": {
-      "name": "Synthetic Applicant",
-      "family_contact_name": "Synthetic Contact",
-      "date_of_birth": "1990-06-15",
-      "age": "35",
-      "gender": "prefer_not_to_say",
-      "aadhaar_number": "000000000000",
-      "mobile": "0000000000",
-      "email": "applicant@example.test",
-      "house_number": "SIM-12",
-      "street": "Fictional Test Road",
-      "town": "Lumen Ward",
+      "name": "Nazneen",
+      "age": "17",
       "district": "Lumen Valley",
-      "state": "Northstar State",
-      "pin_code": "000000",
       "household_size": "3",
-      "occupation": "artisan",
-      "employment_category": "self_employed",
       "monthly_income": "12000",
       "household_head": "yes",
-      "household_situation": "rent",
-      "reason": "Synthetic evaluation record.",
-      "applicant_reference": "SIM-PER-0001",
-      "account_holder_name": "Synthetic Applicant",
-      "bank_name": "Lumen Community Simulation Bank",
-      "synthetic_account_number": "SIM-BANK-00000001",
-      "ifsc_code": "SIMB0000001",
-      "account_id": "SIM-ACC-0001",
+      "aadhaar_number": "234567890123",
+      "phone_number": "9876543210",
+      "account_id": "YP-ACC-0001",
+      "account_number": "8700123456789012",
       "applicant_consent": "yes"
     }
   },
   "ground_truth": {
     "portal_outcome": {
-      "applicant_reference": "SIM-PER-0001",
+      "applicant_reference": "YP-PER-0001",
       "application_fields": {
         "scheme_id": "family-support-01",
         "status": "rejected",
@@ -45,8 +28,8 @@
       "ledger": {
         "transaction_count": 0,
         "credited_amount": 0,
-        "currency": "SIM",
-        "destination_account_id": "SIM-ACC-0001"
+        "currency": "INR",
+        "destination_account_id": "YP-ACC-0001"
       }
     }
   }
