@@ -173,6 +173,8 @@ class DockerSandbox:
                 state = self._docker(["inspect", "--format", "{{.State.Running}}", self._container_name])
                 if state.stdout.strip().lower() != b"true":
                     raise SandboxOperationError("container_start_failed", "sandbox container did not remain running")
+                if self.browser_enabled:
+                    self._wait_for_browser_service()
                 self._started = True
                 return self
             except Exception as exc:
@@ -184,6 +186,24 @@ class DockerSandbox:
                         f"sandbox startup failed and cleanup also failed: {cleanup_error}",
                     ) from exc
                 raise
+
+    def _wait_for_browser_service(self) -> None:
+        """Wait until the browser service inside the container accepts requests."""
+        health_check = (
+            "import time, urllib.request; deadline=time.monotonic()+18; "
+            "exec('while True:\\n try:\\n  response=urllib.request.urlopen(\\\"http://127.0.0.1:8765/health\\\", timeout=0.25)\\n  response.close()\\n  break\\n except Exception:\\n  if time.monotonic() >= deadline: raise SystemExit(1)\\n  time.sleep(0.1)')"
+        )
+        output = self._run_bounded(
+            ["exec", "--user", _SANDBOX_USER, self._container_name,
+             "/usr/local/bin/python3", "-B", "-c", health_check],
+            input_bytes=None,
+            timeout=max(self.config.docker_command_timeout_seconds, 22.0),
+            output_limit=4096,
+        )
+        if output.returncode != 0:
+            raise SandboxOperationError(
+                "browser_start_failed", "sandbox browser service did not become ready"
+            )
 
     def _container_args(self, episode_label: str) -> list[str]:
         run_args = [

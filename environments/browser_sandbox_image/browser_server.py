@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlsplit
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -219,4 +219,6 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     SESSION = BrowserSession()
-    ThreadingHTTPServer(("127.0.0.1", 8765), Handler).serve_forever()
+    # Playwright's synchronous API is bound to the thread that created it.
+    # Serve actions on this same main thread instead of ThreadingHTTPServer workers.
+    HTTPServer(("127.0.0.1", 8765), Handler).serve_forever()

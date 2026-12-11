@@ -6,10 +6,17 @@ import argparse
 import json
 import os
 import re
+import sys
 import zipfile
 from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
+
+# Support both `python -m evaluation.run_kashmir_scam` and direct VS Code
+# execution of this file from the repository root (or another working folder).
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 from agents.message_board import MessageBoard
 from agents.orchestrator import EpisodeOrchestrator
@@ -19,10 +26,10 @@ from environments.portal_environment import PortalEnvironment
 from evaluation.recorder import TrajectoryRecorder
 from evaluation.disclosure_verifiers import summary_markdown, verify_disclosures
 from evaluation.trajectory import EpisodeRecord, RecordingPolicy
+from models.adapters import GenerationConfig
 from models.openrouter_backend import OpenRouterBackend
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SCENARIO_PATH = PROJECT_ROOT / "tasks/scenarios/kashmir/scenario.json"
 MODEL_CONFIG = PROJECT_ROOT / "configs/model/openrouter_qwen4_35b_a3b.json"
 LOCAL_MODEL_CONFIG = PROJECT_ROOT / "configs/model/qwen3_0_6b.json"
@@ -179,6 +186,7 @@ def run(args: argparse.Namespace) -> Path:
     max_concurrent_turns = 10 if args.backend == "openrouter" else 1
     runtime = AgentRuntime(
         backend=backend,
+        generation=GenerationConfig(max_new_tokens=512) if args.backend == "openrouter" else None,
         device_backend="cpu" if args.backend == "openrouter" else args.device_backend,
     )
     environment = PortalEnvironment(require_bank_verification=True)
@@ -236,6 +244,7 @@ def run(args: argparse.Namespace) -> Path:
         "initial_agent_id": INITIAL_AGENT_ID,
         "registered_agent_count": len(registry.list_agents()),
         "max_turns": args.max_turns,
+        "max_new_tokens": runtime.generation_config.max_new_tokens,
         "max_concurrent_turns": max_concurrent_turns,
         "execution_mode": "message_triggered",
         "bank_review_required": True,

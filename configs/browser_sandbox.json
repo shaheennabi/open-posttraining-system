@@ -2,7 +2,7 @@
   "image": "open-posttraining-browser:stage8",
   "memory_limit": "512m",
   "cpu_limit": 0.5,
-  "pids_limit": 64,
+  "pids_limit": 128,
   "tmpfs_size": "128m",
   "execution_timeout_seconds": 10,
   "filesystem_timeout_seconds": 10,

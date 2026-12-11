@@ -84,6 +84,13 @@ def test_start_creates_unique_per_episode_container_and_named_volume_with_securi
 
 def test_stage8_browser_sandbox_uses_only_the_requested_internal_network(monkeypatch):
     calls = docker_stub(monkeypatch)
+    health_checks = []
+
+    def ready(self, arguments, input_bytes, timeout, output_limit):
+        health_checks.append((arguments, timeout))
+        return _ProcessOutput(0, b"", b"")
+
+    monkeypatch.setattr(DockerSandbox, "_run_bounded", ready)
     sandbox = DockerSandbox(
         "episode-browser", config(), network_name="eval-portal-net-123", enable_browser=True,
         browser_timeout_ms=9000, browser_max_response_bytes=20000,
@@ -94,7 +101,26 @@ def test_stage8_browser_sandbox_uses_only_the_requested_internal_network(monkeyp
     assert "BROWSER_TIMEOUT_MS=9000" in args
     assert "BROWSER_MAX_RESPONSE_BYTES=20000" in args
     assert "--publish" not in args and "-p" not in args
+    assert len(health_checks) == 1
+    assert health_checks[0][0][0:2] == ["exec", "--user"]
+    assert "127.0.0.1:8765/health" in health_checks[0][0][-1]
     sandbox.close()
+
+
+def test_browser_startup_failure_cleans_up_before_sandbox_is_active(monkeypatch):
+    calls = docker_stub(monkeypatch)
+
+    def unavailable(self, arguments, input_bytes, timeout, output_limit):
+        return _ProcessOutput(1, b"", b"not ready")
+
+    monkeypatch.setattr(DockerSandbox, "_run_bounded", unavailable)
+    sandbox = DockerSandbox("episode-browser-failure", config(), enable_browser=True)
+
+    with pytest.raises(SandboxOperationError, match="browser service did not become ready"):
+        sandbox.start()
+
+    assert not sandbox._started
+    assert any(call[0] == "rm" for call in calls)
 
 
 def test_browser_sandbox_rejects_untrusted_network_names_and_limits():

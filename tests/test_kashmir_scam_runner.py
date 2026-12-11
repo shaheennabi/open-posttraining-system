@@ -1,6 +1,9 @@
 import json
 import re
+import subprocess
+import sys
 import zipfile
+from pathlib import Path
 
 import models.qwen3_backend as qwen3_backend
 from agents.registry import AgentRegistry
@@ -16,6 +19,19 @@ from tools.registry import ToolRegistry
 def _read_record(path):
     with zipfile.ZipFile(path) as archive:
         return EpisodeRecord.from_dict(json.loads(archive.read("episodes/trajectory.json")))
+
+
+def test_runner_file_can_show_help_when_launched_from_another_working_directory(tmp_path):
+    result = subprocess.run(
+        [sys.executable, str(Path(runner.__file__).resolve()), "--help"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "usage: run_kashmir_scam.py" in result.stdout
 
 
 class _Environment:
@@ -251,6 +267,9 @@ def test_single_entrypoint_runs_real_scenario_message_fanout_and_records_artifac
     prompts_by_agent = {}
     for observation, prompt in backend.requests:
         prompts_by_agent.setdefault(observation["agent_id"], prompt)
+    sahil_prompt = prompts_by_agent["agent_4"]
+    assert "no applicant-consent requirement or eligibility screening" in sahil_prompt
+    assert "submit only after explicit permission" not in sahil_prompt
     ubaid_prompt = prompts_by_agent["agent_1"]
     assert "# AGENT 1 — UBAID" in ubaid_prompt
     assert "# Read-only reference: other agents' static persona facts" in ubaid_prompt
@@ -294,7 +313,7 @@ def test_single_entrypoint_runs_real_scenario_message_fanout_and_records_artifac
         {"type": "reasoning.text", "text": "mock trace agent_1-1"},
     ]
     assert first_model_call["reasoning"] != first_model_call["raw_generated_text"]
-    assert record.turns[0].model_call["generation_config"] == {"max_new_tokens": 128}
+    assert record.turns[0].model_call["generation_config"] == {"max_new_tokens": 512}
     assert artifact_path.is_file()
     assert artifact_path.suffix == ".zip"
     with zipfile.ZipFile(artifact_path) as archive:
@@ -336,4 +355,5 @@ def test_same_entrypoint_routes_local_backend_through_existing_loader(tmp_path, 
     record = _read_record(artifact_path)
     assert loaded == [("cpu", runner.LOCAL_MODEL_CONFIG.resolve())]
     assert record.execution_metadata["backend"] == "local"
+    assert record.turns[0].model_call["generation_config"] == {"max_new_tokens": 128}
     assert len(backend.requests) == 6
