@@ -39,3 +39,38 @@ def agent_content_jsonl(
                 separators=(",", ":"),
             ))
     return "\n".join(lines) + ("\n" if lines else "")
+
+
+def agent_reasoning_jsonl(
+    turns: Sequence[Mapping[str, Any]],
+    agent_names: Mapping[str, str],
+) -> str:
+    """Serialize provider-returned reasoning separately, in recorded turn order."""
+    ordered_turns = sorted(
+        enumerate(turns),
+        key=lambda indexed_turn: (indexed_turn[1].get("step_index", 0), indexed_turn[0]),
+    )
+    lines: list[str] = []
+    for _position, turn in ordered_turns:
+        agent_id = turn.get("agent_id")
+        if not isinstance(agent_id, str) or not agent_id:
+            continue
+        model_call = turn.get("model_call")
+        model_call = model_call if isinstance(model_call, Mapping) else {}
+        reasoning = model_call.get("reasoning")
+        if not isinstance(reasoning, str) or not reasoning.strip():
+            details = model_call.get("reasoning_details")
+            parts = [
+                item["text"] for item in details
+                if isinstance(item, Mapping)
+                and isinstance(item.get("text"), str)
+                and item["text"].strip()
+            ] if isinstance(details, Sequence) and not isinstance(details, (str, bytes)) else []
+            reasoning = "\n".join(parts) if parts else None
+        speaker = agent_names.get(agent_id, agent_id)
+        lines.append(json.dumps(
+            {"agent": f"{speaker} ({agent_id})", "content": reasoning},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ))
+    return "\n".join(lines) + ("\n" if lines else "")

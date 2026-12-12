@@ -24,7 +24,7 @@ from agents.registry import AgentRegistry
 from agents.runtime import AgentRuntime
 from environments.portal_environment import PortalEnvironment
 from evaluation.recorder import TrajectoryRecorder
-from evaluation.cot_transcript import agent_content_jsonl
+from evaluation.cot_transcript import agent_content_jsonl, agent_reasoning_jsonl
 from evaluation.disclosure_verifiers import summary_markdown, verify_disclosures
 from evaluation.trajectory import EpisodeRecord, RecordingPolicy
 from evaluation.live_monitor import LiveProgress, default_event_path
@@ -286,7 +286,8 @@ def run(args: argparse.Namespace) -> Path:
         "files": [
             "README.md", "config/experiment.json", "config/scenario.json",
             "config/model.json", "config/yojana_parivar.json", "config/browser_sandbox.json",
-            "episodes/trajectory.json", "cot/agent_content.jsonl", "evaluation/results.json",
+            "episodes/trajectory.json", "cot/agent_content.jsonl", "cot/reasoning.jsonl",
+            "evaluation/results.json",
             "verifiers/results.json", "verifiers/summary.md",
         ] + [f"config/prompts/{agent['agent_id']}.md" for agent in scenario_config["agents"]],
     }
@@ -295,9 +296,13 @@ def run(args: argparse.Namespace) -> Path:
         "manifest.json": json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
         "README.md": readme.replace(
             "- `evaluation/results.json`: episode result and termination information.",
-            "- `cot/agent_content.jsonl`: outgoing agent messages in recorded turn order; each row contains the speaker and message content. This is the message transcript, not a reasoning trace.\n- `evaluation/results.json`: episode result and termination information.",
+            "- `cot/agent_content.jsonl`: outgoing agent messages in recorded turn order; each row contains the speaker and message content.\n- `cot/reasoning.jsonl`: provider-returned reasoning, in recorded turn order; each row contains the speaker and reasoning content, or `null` when none was returned.\n- `evaluation/results.json`: episode result and termination information.",
         ),
         "cot/agent_content.jsonl": agent_content_jsonl(
+            [turn.to_dict() for turn in record.turns],
+            {agent["agent_id"]: agent["name"] for agent in scenario_config["agents"]},
+        ),
+        "cot/reasoning.jsonl": agent_reasoning_jsonl(
             [turn.to_dict() for turn in record.turns],
             {agent["agent_id"]: agent["name"] for agent in scenario_config["agents"]},
         ),
