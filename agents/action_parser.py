@@ -90,7 +90,12 @@ def parse_action_response(response_text: str) -> tuple[str, dict[str, Any]]:
         if not isinstance(payload["arguments"], dict):
             raise ActionParseError("payload.arguments must be a JSON object")
     else:
-        raise ActionParseError("unsupported action_type; expected 'send_message' or 'tool_call'")
+        actual_type = repr(action_type)
+        if len(actual_type) > 100:
+            actual_type = actual_type[:97] + "..."
+        raise ActionParseError(
+            f"unsupported action_type {actual_type}; expected 'send_message' or 'tool_call'"
+        )
 
     return action_type, payload
 

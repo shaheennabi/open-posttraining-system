@@ -11,7 +11,7 @@ import pytest
 import requests
 
 from models.adapters import GenerationConfig, ModelRequest, ModelResponse
-from models.openrouter_backend import OpenRouterBackend, OpenRouterError
+from models.openrouter_backend import OPENPTS_ACTION_FORMAT, OpenRouterBackend, OpenRouterError
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,7 +63,9 @@ def test_serializes_model_auth_prompt_and_generation_and_parses_metadata(monkeyp
         "messages": [{"role": "user", "content": prompt}],
         "max_tokens": 37,
         "stream": False,
-        "reasoning": {"enabled": True, "exclude": False},
+        "reasoning": {"enabled": True, "effort": "low", "exclude": False},
+        "response_format": OPENPTS_ACTION_FORMAT,
+        "provider": {"require_parameters": True},
     }
     assert call["timeout"] == 90
     assert isinstance(result, ModelResponse)
@@ -108,6 +110,17 @@ def test_records_reasoning_unavailable_when_provider_omits_it(monkeypatch):
     result = _backend(monkeypatch, FakeSession([FakeResponse()])).generate(ModelRequest("prompt"))
     assert result.reasoning is None
     assert result.reasoning_details is None
+
+
+def test_identifies_reasoning_that_exhausts_output_budget(monkeypatch):
+    response_data = {
+        "choices": [{"message": {"content": None, "reasoning": "provider reasoning"},
+                     "finish_reason": "length"}],
+        "usage": {"prompt_tokens": 5156, "completion_tokens": 512},
+    }
+    backend = _backend(monkeypatch, FakeSession([FakeResponse(data=response_data)]))
+    with pytest.raises(OpenRouterError, match="exhausted max_tokens.*finish_reason=length"):
+        backend.generate(ModelRequest("prompt", GenerationConfig(max_new_tokens=512)))
 
 
 def test_missing_api_key_is_explicit_and_never_sends(monkeypatch):

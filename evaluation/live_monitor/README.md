@@ -12,6 +12,8 @@ python -m evaluation.live_monitor
 
 It opens `http://127.0.0.1:8766`. Start the existing evaluation runner in another terminal. The runner writes progress to the same temporary JSONL path the monitor watches; override it with `--progress-file` on the runner and `--events` on the monitor if needed.
 
-The dashboard updates while the run is active. It shows the current pipeline stage, scheduled and active agents, model/provider, per-request input/output/total tokens, exact OpenRouter response cost when supplied, message recipients and delivery status, tool names/results, verifier completion, artifact creation, and the event timeline. It never shows prompt or message contents.
+The dashboard updates while the run is active. The large **Inside the evaluation harness** panel gives one overview of the run: setup stages, all ten registered agents and their current states, scheduler/model requests, agent-to-agent delivery routes, and environment/tool work. This shows what OpenPTS has started, what is in progress, and what has finished. It uses event metadata only; it never shows prompt or message contents.
+
+The dashboard also shows the model/provider, per-request input/output/total tokens, exact OpenRouter response cost when supplied, verifier completion, artifact creation, and the run timeline. Cost is unknown when a response does not report it.
 
 The monitor binds only to localhost and uses the Python standard library. Progress events are stored under the operating system's temporary directory, not in the evaluation artifact or scenario files. When cost is not reported for a model response, that response is marked as unknown rather than zero.

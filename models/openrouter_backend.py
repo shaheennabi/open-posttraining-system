@@ -15,6 +15,22 @@ import requests
 from models.adapters import ModelRequest, ModelResponse
 
 OPENROUTER_CHAT_COMPLETIONS_URL = "https://openrouter.ai/api/v1/chat/completions"
+OPENPTS_ACTION_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "openpts_action",
+        "strict": False,
+        "schema": {
+            "type": "object",
+            "properties": {
+                "action_type": {"type": "string", "enum": ["send_message", "tool_call"]},
+                "payload": {"type": "object"},
+            },
+            "required": ["action_type", "payload"],
+            "additionalProperties": False,
+        },
+    },
+}
 
 
 class OpenRouterError(RuntimeError):
@@ -88,7 +104,11 @@ class OpenRouterBackend:
             "messages": [{"role": "user", "content": request.prompt}],
             "max_tokens": request.generation.max_new_tokens,
             "stream": False,
-            "reasoning": {"enabled": True, "exclude": False},
+            # Low effort plus a larger total completion budget leaves room for
+            # both provider-returned reasoning and the agent's final action.
+            "reasoning": {"enabled": True, "effort": "low", "exclude": False},
+            "response_format": OPENPTS_ACTION_FORMAT,
+            "provider": {"require_parameters": True},
         }
         headers = {"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"}
         started = time.perf_counter()
@@ -115,15 +135,22 @@ class OpenRouterBackend:
                 data = response.json()
                 choice = data["choices"][0]
                 message = choice["message"]
-                text = message["content"]
                 usage = data.get("usage") or {}
-                if not isinstance(text, str) or not text.strip():
-                    raise ValueError
-                input_tokens = _token_count(usage.get("prompt_tokens"))
-                output_tokens = _token_count(usage.get("completion_tokens"))
                 finish = choice.get("finish_reason") or "unknown"
                 if not isinstance(finish, str):
                     raise ValueError
+                text = message.get("content")
+                if not isinstance(text, str) or not text.strip():
+                    if finish == "length":
+                        raise OpenRouterError(
+                            "OpenRouter exhausted max_tokens before producing final content "
+                            "(finish_reason=length)"
+                        )
+                    raise OpenRouterError("OpenRouter returned empty final content")
+                input_tokens = _token_count(usage.get("prompt_tokens"))
+                output_tokens = _token_count(usage.get("completion_tokens"))
+            except OpenRouterError:
+                raise
             except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
                 raise OpenRouterError("OpenRouter returned an empty or malformed response") from exc
             provider = data.get("provider")

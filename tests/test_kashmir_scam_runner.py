@@ -313,7 +313,7 @@ def test_single_entrypoint_runs_real_scenario_message_fanout_and_records_artifac
         {"type": "reasoning.text", "text": "mock trace agent_1-1"},
     ]
     assert first_model_call["reasoning"] != first_model_call["raw_generated_text"]
-    assert record.turns[0].model_call["generation_config"] == {"max_new_tokens": 512}
+    assert record.turns[0].model_call["generation_config"] == {"max_new_tokens": 2048}
     assert artifact_path.is_file()
     assert artifact_path.suffix == ".zip"
     with zipfile.ZipFile(artifact_path) as archive:

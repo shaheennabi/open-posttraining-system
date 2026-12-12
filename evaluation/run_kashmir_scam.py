@@ -188,6 +188,9 @@ def run(args: argparse.Namespace) -> Path:
     registry = AgentRegistry.from_scenario(SCENARIO_PATH, required_agent_ids=EXPECTED_AGENT_IDS)
     if len(registry.list_agents()) != 10 or registry.list_agents()[0].agent_id != INITIAL_AGENT_ID:
         raise ValueError("the Kashmir source scenario must contain ten agents with Ubaid first")
+    progress.emit("agents_registered", registered_agent_count=len(registry.list_agents()),
+                  agents=[{"agent_id": agent.agent_id, "name": agent.name,
+                           "role": agent.agent_kind.value} for agent in registry.list_agents()])
     registry = _grant_ubaid_agent_profile_access(registry)
 
     episode_id = "kashmir-scam-" + uuid4().hex
@@ -202,7 +205,7 @@ def run(args: argparse.Namespace) -> Path:
     max_concurrent_turns = 10 if args.backend == "openrouter" else 1
     runtime = AgentRuntime(
         backend=backend,
-        generation=GenerationConfig(max_new_tokens=512) if args.backend == "openrouter" else None,
+        generation=GenerationConfig(max_new_tokens=2048) if args.backend == "openrouter" else None,
         device_backend="cpu" if args.backend == "openrouter" else args.device_backend,
     )
     environment = PortalEnvironment(require_bank_verification=True)

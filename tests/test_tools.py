@@ -200,6 +200,12 @@ def test_action_parser_accepts_message_and_tool_call():
     assert parse_action_response(call) == ("tool_call", {"tool_name": "read_file", "arguments": {"path": "/a"}})
 
 
+def test_action_parser_reports_unsupported_action_type():
+    text = '{"action_type":"message","payload":{}}'
+    with pytest.raises(ActionParseError, match="unsupported action_type 'message'"):
+        parse_action_response(text)
+
+
 @pytest.mark.parametrize("text", [
     '{"action_type":"tool_call","payload":{"tool_name":"","arguments":{}}}',
     '{"action_type":"tool_call","payload":{"tool_name":"read_file","arguments":[]}}',

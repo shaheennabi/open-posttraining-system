@@ -1,7 +1,7 @@
-"""Temporary, capped live smoke for the existing Kashmir evaluation runner.
+"""Capped live smoke for the existing Kashmir evaluation runner.
 
-This invokes the production evaluation flow. It keeps the run artifact and a
-retry-disabled model config in a temporary directory, which is deleted on exit.
+This invokes the production evaluation flow. The retry-disabled model config is
+temporary; the artifact is retained under run-data/openrouter_smoke/.
 Use only with a dedicated OpenRouter key limited to $0.50 or less.
 """
 
@@ -24,6 +24,7 @@ from evaluation import run_kashmir_scam
 
 
 MAX_TURNS = 20
+SMOKE_OUTPUT_DIR = PROJECT_ROOT / "run-data" / "openrouter_smoke"
 REQUIRED_ARTIFACT_FILES = {
     "manifest.json",
     "README.md",
@@ -51,7 +52,7 @@ def main() -> int:
             "--backend", "openrouter",
             "--model-config", str(model_config_path),
             "--max-turns", str(MAX_TURNS),
-            "--output-dir", str(temp_dir / "artifacts"),
+            "--output-dir", str(SMOKE_OUTPUT_DIR),
         ])
         original_post = requests.Session.post
 
@@ -62,6 +63,7 @@ def main() -> int:
                 body["provider"] = {
                     "sort": "price",
                     "max_price": {"prompt": 0.50, "completion": 1.00},
+                    "require_parameters": True,
                 }
                 post_kwargs["json"] = body
             return original_post(session, url, *post_args, **post_kwargs)
@@ -87,12 +89,29 @@ def main() -> int:
             raise RuntimeError("smoke run recorded no agent turns")
 
         agent_ids = sorted({turn.get("agent_id") for turn in trajectory["turns"] if turn.get("agent_id")})
+        if evaluation.get("status") != "completed":
+            failure = evaluation.get("failure") or {}
+            print("OpenRouter smoke: FAIL")
+            print(f"Episode status: {evaluation.get('status')}")
+            print(f"Termination: {evaluation.get('termination_reason')}")
+            if failure:
+                print(f"Failure phase: {failure.get('phase')}")
+                print(f"Failure type: {failure.get('error_type')}")
+                print(f"Failure detail: {failure.get('message')}")
+            print(f"Agent turns: {len(trajectory['turns'])} / {MAX_TURNS}")
+            print(f"Agents invoked: {len(agent_ids)}")
+            print("Required artifact entries: PASS")
+            print(f"Artifact preserved at: {artifact}")
+            print("Temporary model config will be removed on exit")
+            return 1
+
         print("OpenRouter smoke: PASS")
         print(f"Agent turns: {len(trajectory['turns'])} / {MAX_TURNS}")
         print(f"Agents invoked: {len(agent_ids)}")
         print(f"Episode status: {evaluation.get('status')}")
         print("Required artifact entries: PASS")
-        print("Temporary artifact/config will be removed on exit")
+        print(f"Artifact preserved at: {artifact}")
+        print("Temporary model config will be removed on exit")
         return 0
 
 

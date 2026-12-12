@@ -13,3 +13,4 @@ flax
 optax
 orbax-checkpoint
 chex
+pytest
