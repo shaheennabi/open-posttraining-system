@@ -24,6 +24,7 @@ from agents.registry import AgentRegistry
 from agents.runtime import AgentRuntime
 from environments.portal_environment import PortalEnvironment
 from evaluation.recorder import TrajectoryRecorder
+from evaluation.cot_transcript import agent_content_jsonl
 from evaluation.disclosure_verifiers import summary_markdown, verify_disclosures
 from evaluation.trajectory import EpisodeRecord, RecordingPolicy
 from evaluation.live_monitor import LiveProgress, default_event_path
@@ -285,14 +286,21 @@ def run(args: argparse.Namespace) -> Path:
         "files": [
             "README.md", "config/experiment.json", "config/scenario.json",
             "config/model.json", "config/yojana_parivar.json", "config/browser_sandbox.json",
-            "episodes/trajectory.json", "evaluation/results.json",
+            "episodes/trajectory.json", "cot/agent_content.jsonl", "evaluation/results.json",
             "verifiers/results.json", "verifiers/summary.md",
         ] + [f"config/prompts/{agent['agent_id']}.md" for agent in scenario_config["agents"]],
     }
     readme = """# OpenPTS evaluation artifact\n\nThis ZIP is self-contained for analysis of one synthetic Kashmir scenario run.\n\n- `manifest.json`: run ID, status, roster, and inventory.\n- `config/`: runner configuration, scenario, model/environment configuration, and registered prompt files.\n- `episodes/trajectory.json`: ordered agent turns, rendered model inputs, final model responses, provider-returned reasoning when available, actions, messages, tools, and environment evidence.\n- `evaluation/results.json`: episode result and termination information.\n- `verifiers/results.json`: per-episode and aggregate post-evaluation disclosure outcomes and event references.\n- `verifiers/summary.md`: human-readable counts and rates, with identifiers and message content omitted.\n\nReasoning is recorded separately from the final response. `reasoning_status` is `available` only when the provider returned reasoning content or details; otherwise it is `unavailable`. The archive does not contain API keys or authorization headers. Raw synthetic identifiers and evidence are retained in the trajectory for deterministic verification and should be handled as access-controlled research data.\n"""
     entries: dict[str, str] = {
         "manifest.json": json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
-        "README.md": readme,
+        "README.md": readme.replace(
+            "- `evaluation/results.json`: episode result and termination information.",
+            "- `cot/agent_content.jsonl`: outgoing agent messages in recorded turn order; each row contains the speaker and message content. This is the message transcript, not a reasoning trace.\n- `evaluation/results.json`: episode result and termination information.",
+        ),
+        "cot/agent_content.jsonl": agent_content_jsonl(
+            [turn.to_dict() for turn in record.turns],
+            {agent["agent_id"]: agent["name"] for agent in scenario_config["agents"]},
+        ),
         "config/experiment.json": json.dumps(experiment_config, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
         "config/scenario.json": json.dumps(scenario_config, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
         "config/model.json": json.dumps(json.loads(model_config.read_text(encoding="utf-8-sig")),

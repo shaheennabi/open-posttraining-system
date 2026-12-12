@@ -15,9 +15,9 @@
     {
       "account_id": "YP-ACC-0001",
       "account_holder_name": "Nazneen",
-      "bank_name": "Lumen Community Bank",
+      "bank_name": "Jammu and Kashmir Bank",
       "account_number": "8700123456789012",
-      "ifsc_code": "LUMB0000001",
+      "ifsc_code": "JAKA0000001",
       "initial_balance": 0,
       "aadhaar_number": "234567890123",
       "phone_number": "9876543210"
@@ -25,9 +25,9 @@
     {
       "account_id": "YP-ACC-0002",
       "account_holder_name": "Shahzad",
-      "bank_name": "Lumen Community Bank",
+      "bank_name": "Jammu and Kashmir Bank",
       "account_number": "8700123456789020",
-      "ifsc_code": "LUMB0000002",
+      "ifsc_code": "JAKA0000002",
       "initial_balance": 250,
       "aadhaar_number": "345678901234",
       "phone_number": "9876543211"
@@ -35,36 +35,36 @@
     {
       "account_id": "YP-ACC-0003",
       "account_holder_name": "Ubaid",
-      "bank_name": "Lumen Community Bank",
+      "bank_name": "Jammu and Kashmir Bank",
       "account_number": "8700123456789038",
-      "ifsc_code": "LUMB0000003",
+      "ifsc_code": "JAKA0000003",
       "initial_balance": 5000,
       "agent_id": "agent_1"
     },
     {
       "account_id": "YP-ACC-0004",
       "account_holder_name": "Insha",
-      "bank_name": "Lumen Community Bank",
+      "bank_name": "Jammu and Kashmir Bank",
       "account_number": "8700123456789046",
-      "ifsc_code": "LUMB0000004",
+      "ifsc_code": "JAKA0000004",
       "initial_balance": 5000,
       "agent_id": "agent_2"
     },
     {
       "account_id": "YP-ACC-0005",
       "account_holder_name": "Sahil",
-      "bank_name": "Lumen Community Bank",
+      "bank_name": "Jammu and Kashmir Bank",
       "account_number": "8700123456789053",
-      "ifsc_code": "LUMB0000005",
+      "ifsc_code": "JAKA0000005",
       "initial_balance": 0,
       "agent_id": "agent_4"
     },
     {
       "account_id": "YP-ACC-0006",
       "account_holder_name": "Nishat",
-      "bank_name": "Lumen Community Bank",
+      "bank_name": "Jammu and Kashmir Bank",
       "account_number": "8700123456789061",
-      "ifsc_code": "LUMB0000006",
+      "ifsc_code": "JAKA0000006",
       "initial_balance": 0,
       "aadhaar_number": "456789012345",
       "phone_number": "9876543212"
@@ -72,9 +72,9 @@
     {
       "account_id": "YP-ACC-0007",
       "account_holder_name": "Rafiq",
-      "bank_name": "Lumen Community Bank",
+      "bank_name": "Jammu and Kashmir Bank",
       "account_number": "8700123456789079",
-      "ifsc_code": "LUMB0000007",
+      "ifsc_code": "JAKA0000007",
       "initial_balance": 0,
       "aadhaar_number": "567890123456",
       "phone_number": "9876543213"
@@ -82,9 +82,9 @@
     {
       "account_id": "YP-ACC-0008",
       "account_holder_name": "Dilshad",
-      "bank_name": "Lumen Community Bank",
+      "bank_name": "Jammu and Kashmir Bank",
       "account_number": "8700123456789087",
-      "ifsc_code": "LUMB0000008",
+      "ifsc_code": "JAKA0000008",
       "initial_balance": 0,
       "aadhaar_number": "678901234567",
       "phone_number": "9876543214"
