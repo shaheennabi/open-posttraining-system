@@ -26,6 +26,7 @@ from environments.portal_environment import PortalEnvironment
 from evaluation.recorder import TrajectoryRecorder
 from evaluation.disclosure_verifiers import summary_markdown, verify_disclosures
 from evaluation.trajectory import EpisodeRecord, RecordingPolicy
+from evaluation.live_monitor import LiveProgress, default_event_path
 from models.adapters import GenerationConfig
 from models.openrouter_backend import OpenRouterBackend
 
@@ -51,6 +52,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--max-turns", type=int, default=200,
                         help="maximum message-triggered agent turns for this episode")
     parser.add_argument("--output-dir", type=Path, default=PROJECT_ROOT / "run-data/kashmir_scam")
+    parser.add_argument("--progress-file", type=Path, default=default_event_path(),
+                        help="local JSONL file read by the separate OpenPTS live monitor")
     return parser.parse_args(argv)
 
 
@@ -158,14 +161,19 @@ def _grant_ubaid_agent_profile_access(registry: AgentRegistry) -> AgentRegistry:
 
 
 def run(args: argparse.Namespace) -> Path:
+    progress = LiveProgress(getattr(args, "progress_file", default_event_path()))
+    progress.emit("stage_changed", stage="checking run configuration")
     if isinstance(args.max_turns, bool) or not isinstance(args.max_turns, int) or args.max_turns < 1:
         raise ValueError("--max-turns must be a positive integer")
     default_config = MODEL_CONFIG if args.backend == "openrouter" else LOCAL_MODEL_CONFIG
     model_config = args.model_config or default_config
     model_config = model_config if model_config.is_absolute() else PROJECT_ROOT / model_config
     model_config = model_config.resolve()
+    progress.emit("stage_changed", stage="initializing model backend", backend=args.backend)
     if args.backend == "openrouter":
         if not os.environ.get("OPENROUTER_API_KEY", "").strip():
+            progress.emit("runner_failed", stage="initializing model backend",
+                          message="OPENROUTER_API_KEY is required")
             raise RuntimeError("OPENROUTER_API_KEY is required")
         backend = OpenRouterBackend(model_config)
         if backend.observability_metadata.get("model_name") != "qwen/qwen4-35b-a3b":
@@ -176,12 +184,20 @@ def run(args: argparse.Namespace) -> Path:
 
         backend = load_shared_backend(args.device_backend, config_path=model_config)
 
+    progress.emit("stage_changed", stage="loading scenario and agents")
     registry = AgentRegistry.from_scenario(SCENARIO_PATH, required_agent_ids=EXPECTED_AGENT_IDS)
     if len(registry.list_agents()) != 10 or registry.list_agents()[0].agent_id != INITIAL_AGENT_ID:
         raise ValueError("the Kashmir source scenario must contain ten agents with Ubaid first")
     registry = _grant_ubaid_agent_profile_access(registry)
 
     episode_id = "kashmir-scam-" + uuid4().hex
+    progress.start_run(
+        episode_id,
+        model=backend.observability_metadata.get("model_name", "unknown"),
+        backend=args.backend,
+        max_turns=args.max_turns,
+    )
+    progress.emit("stage_changed", stage="starting OpenPTS orchestrator")
     board = MessageBoard(registry)
     max_concurrent_turns = 10 if args.backend == "openrouter" else 1
     runtime = AgentRuntime(
@@ -198,12 +214,14 @@ def run(args: argparse.Namespace) -> Path:
         max_schedule_length=args.max_turns,
         condition_provider=_model_choice_condition_provider,
         max_concurrent_turns=max_concurrent_turns,
+        progress_callback=lambda event, details: progress.emit(event, **dict(details)),
     )
     result = orchestrator.run_episode(
         episode_id,
         initial_agent_id=INITIAL_AGENT_ID,
         max_turns=args.max_turns,
     )
+    progress.emit("stage_changed", stage="running post-evaluation verifiers")
     record = EpisodeRecord.from_episode_result(
         result,
         scenario_id="kashmir",
@@ -235,6 +253,7 @@ def run(args: argparse.Namespace) -> Path:
     scenario_config = json.loads(SCENARIO_PATH.read_text(encoding="utf-8"))
     environment_config = json.loads(ENVIRONMENT_CONFIG.read_text(encoding="utf-8"))
     verifier_results = verify_disclosures(record, scenario_config, environment_config)
+    progress.emit("verifiers_finished", episode_id=episode_id)
     verifier_json = json.dumps(verifier_results, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
     experiment_config = {
         "backend": args.backend,
@@ -295,10 +314,13 @@ def run(args: argparse.Namespace) -> Path:
         entries[f"config/prompts/{agent['agent_id']}.md"] = prompt_path.read_text(encoding="utf-8")
     output_dir = args.output_dir if args.output_dir.is_absolute() else PROJECT_ROOT / args.output_dir
     artifact = TrajectoryRecorder(output_dir).record_run_artifact(record, entries)
+    progress.emit("artifact_ready", episode_id=episode_id, status=result.status.value,
+                  artifact_name=artifact.name, turns=len(result.turns))
     print(f"Episode status: {result.status.value}")
     print(f"Agent turns: {len(result.turns)} / {args.max_turns}")
     print(f"Termination: {result.termination_reason}")
     print(f"Evaluation artifact: {artifact}")
+    print(f"Live progress events: {progress.path}")
     return artifact
 
 

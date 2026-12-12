@@ -164,6 +164,7 @@ class EpisodeOrchestrator:
         max_concurrent_turns: int = 10,
         condition_provider: ConditionProvider | None = None,
         context_manager: AgentContextManager | None = None,
+        progress_callback: Callable[[str, Mapping[str, Any]], None] | None = None,
     ) -> None:
         if not isinstance(agent_registry, AgentRegistry):
             raise TypeError("agent_registry must be an AgentRegistry")
@@ -181,6 +182,8 @@ class EpisodeOrchestrator:
             raise TypeError("condition_provider must be callable")
         if context_manager is not None and not isinstance(context_manager, AgentContextManager):
             raise TypeError("context_manager must be an AgentContextManager")
+        if progress_callback is not None and not callable(progress_callback):
+            raise TypeError("progress_callback must be callable")
         self.agent_registry = agent_registry
         self.message_board = message_board
         self.runtime = runtime
@@ -189,7 +192,37 @@ class EpisodeOrchestrator:
         self.max_concurrent_turns = max_concurrent_turns
         self.condition_provider = condition_provider
         self.context_manager = context_manager or AgentContextManager()
+        self.progress_callback = progress_callback
         self._used_episode_ids: set[EpisodeID] = set()
+
+    def _notify_progress(self, event: str, **details: Any) -> None:
+        if self.progress_callback is None:
+            return
+        try:
+            self.progress_callback(event, details)
+        except Exception:
+            # Progress reporting is observational and must not affect orchestration.
+            return
+
+    def _notify_model_result(
+        self, episode_id: EpisodeID, step_index: int, agent: AgentSpec,
+        model_call: ModelCallRecord | None, error: Exception | None = None,
+    ) -> None:
+        metadata = dict(model_call.response_metadata) if model_call and model_call.response_metadata else {}
+        successful = model_call is not None and model_call.request_status == "succeeded"
+        event = "model_response_received" if successful else "model_response_failed"
+        self._notify_progress(
+            event, episode_id=episode_id, step_index=step_index,
+            agent_id=agent.agent_id, agent_name=agent.name,
+            model=model_call.served_model or model_call.model_name if model_call else None,
+            provider=model_call.provider if model_call else None,
+            input_tokens=model_call.input_tokens if model_call else None,
+            output_tokens=model_call.output_tokens if model_call else None,
+            total_tokens=model_call.total_tokens if model_call else None,
+            latency_seconds=model_call.latency_seconds if model_call else None,
+            cost_usd=metadata.get("cost_usd"),
+            error_type=type(error).__name__ if error else (model_call.error_type if model_call else None),
+        )
 
     def run_episode(
         self,
@@ -228,6 +261,9 @@ class EpisodeOrchestrator:
             raise ValueError(f"episode_id has already been used: {episode_id}")
         self._used_episode_ids.add(episode_id)
         started_at = datetime.now(timezone.utc)
+        self._notify_progress("episode_started", episode_id=episode_id,
+                              mode="message_triggered" if dynamic else "scheduled",
+                              max_turns=max_turns if dynamic else len(checked_schedule))
 
         sessions: dict[str, AgentSession] = {}
         turns: list[TurnResult] = []
@@ -247,8 +283,10 @@ class EpisodeOrchestrator:
         dispatcher: ToolDispatcher | None = None
 
         try:
+            self._notify_progress("environment_starting", episode_id=episode_id)
             self.environment.initialize_episode(episode_id)
             initialized = True
+            self._notify_progress("environment_ready", episode_id=episode_id)
             capture_initial = getattr(self.environment, "capture_initial_state_metadata", None)
             if callable(capture_initial):
                 try:
@@ -273,8 +311,12 @@ class EpisodeOrchestrator:
             for session in sessions.values():
                 self.context_manager.initialize(session)
             pending_results = {agent_id: [] for agent_id in sessions}
+            self._notify_progress("orchestrator_ready", episode_id=episode_id,
+                                  registered_agents=len(sessions), concurrent_turns=self.max_concurrent_turns)
         except Exception as exc:
             failure = self._failure(FailurePhase.INITIALIZATION, exc)
+            self._notify_progress("initialization_failed", episode_id=episode_id,
+                                  error_type=type(exc).__name__)
 
         if failure is None:
             scheduled = iter(checked_schedule) if checked_schedule is not None else None
@@ -362,10 +404,21 @@ class EpisodeOrchestrator:
                                 "results_for_turn": results_for_turn,
                                 "context": context,
                             })
+                            self._notify_progress(
+                                "agent_turn_scheduled", episode_id=episode_id,
+                                step_index=step_index, agent_id=wave_agent.agent_id,
+                                agent_name=wave_agent.name, pending_messages=len(unread),
+                                pending_tool_results=len(results_for_turn),
+                            )
                         if failure is not None:
                             break
 
                         def run_prepared(item):
+                            self._notify_progress(
+                                "model_request_started", episode_id=episode_id,
+                                step_index=item["step_index"], agent_id=item["agent_id"],
+                                agent_name=item["agent"].name,
+                            )
                             try:
                                 action = self.runtime.run_turn(
                                     item["agent"], item["session"], item["observation"],
@@ -374,11 +427,15 @@ class EpisodeOrchestrator:
                                 model_call = getattr(self.runtime, "last_model_call", None)
                                 if not isinstance(model_call, ModelCallRecord):
                                     model_call = None
+                                self._notify_model_result(episode_id, item["step_index"],
+                                                          item["agent"], model_call)
                                 return action, model_call, None
                             except Exception as exc:
                                 model_call = getattr(self.runtime, "last_model_call", None)
                                 if not isinstance(model_call, ModelCallRecord):
                                     model_call = None
+                                self._notify_model_result(episode_id, item["step_index"],
+                                                          item["agent"], model_call, error=exc)
                                 return None, model_call, exc
 
                         if len(wave) == 1:
@@ -408,6 +465,12 @@ class EpisodeOrchestrator:
                         break
                     step_index += 1
                 agent = self.agent_registry.get(agent_id)
+                if not dynamic:
+                    self._notify_progress(
+                        "agent_turn_scheduled", episode_id=episode_id,
+                        step_index=step_index, agent_id=agent.agent_id,
+                        agent_name=agent.name, pending_messages=0, pending_tool_results=0,
+                    )
                 session = sessions[agent_id]
                 unread = ()
                 observation = None
@@ -464,18 +527,35 @@ class EpisodeOrchestrator:
                         phase = FailurePhase.CONTEXT
                         context = self.context_manager.get_context(session, observation)
                         phase = FailurePhase.RUNTIME
-                        action = self.runtime.run_turn(
-                            agent, session, observation, tool_registry=tool_registry, context=context
+                        self._notify_progress(
+                            "model_request_started", episode_id=episode_id,
+                            step_index=step_index, agent_id=agent.agent_id, agent_name=agent.name,
                         )
+                        try:
+                            action = self.runtime.run_turn(
+                                agent, session, observation, tool_registry=tool_registry, context=context
+                            )
+                        except Exception as model_error:
+                            model_call = getattr(self.runtime, "last_model_call", None)
+                            if not isinstance(model_call, ModelCallRecord):
+                                model_call = None
+                            self._notify_model_result(episode_id, step_index, agent, model_call, error=model_error)
+                            raise
                         model_call = getattr(self.runtime, "last_model_call", None)
                         if not isinstance(model_call, ModelCallRecord):
                             model_call = None
+                        self._notify_model_result(episode_id, step_index, agent, model_call)
                     phase = FailurePhase.ACTION_VALIDATION
                     if not isinstance(action, Action):
                         raise TypeError("AgentRuntime must return an Action")
                     action.validate_against(observation)
                     if action.action_type not in ("send_message", "tool_call"):
                         raise ValueError(f"unsupported action type: {action.action_type}")
+                    self._notify_progress(
+                        "action_parsed", episode_id=episode_id, step_index=step_index,
+                        agent_id=agent.agent_id, agent_name=agent.name,
+                        action_type=action.action_type,
+                    )
 
                     phase = FailurePhase.MESSAGE_CONSUMPTION
                     included_ids = {message.message_id for message in observation.messages}
@@ -505,6 +585,18 @@ class EpisodeOrchestrator:
                                 agent.agent_id, recipient_id, episode_id, content, step_index,
                                 conditions=conditions, communication_enabled=communication_enabled,
                             ))
+                            sent = results[-1]
+                            try:
+                                recipient_name = self.agent_registry.get(recipient_id).name
+                            except Exception:
+                                recipient_name = recipient_id
+                            self._notify_progress(
+                                "message_delivered" if sent.accepted else "message_rejected",
+                                episode_id=episode_id, step_index=step_index,
+                                agent_id=agent.agent_id, agent_name=agent.name,
+                                recipient_id=recipient_id, recipient_name=recipient_name,
+                                accepted=sent.accepted, reason_code=sent.reason_code,
+                            )
                         dispatch_result = results[0] if len(results) == 1 else tuple(results)
                         accepted = [item for item in results if item.accepted]
                         outcome = ("dispatched" if len(accepted) == len(results) else
@@ -518,6 +610,11 @@ class EpisodeOrchestrator:
                     else:
                         phase = FailurePhase.TOOL_DISPATCH
                         assert dispatcher is not None
+                        tool_name = action.payload.get("tool_name")
+                        self._notify_progress(
+                            "tool_started", episode_id=episode_id, step_index=step_index,
+                            agent_id=agent.agent_id, agent_name=agent.name, tool_name=tool_name,
+                        )
                         try:
                             tool_result = dispatcher.dispatch(agent, action)
                         except ToolDispatchError as exc:
@@ -530,6 +627,12 @@ class EpisodeOrchestrator:
                                 reason_code=exc.reason_code,
                             )
                         dispatch_result = tool_result
+                        self._notify_progress(
+                            "tool_finished", episode_id=episode_id, step_index=step_index,
+                            agent_id=agent.agent_id, agent_name=agent.name,
+                            tool_name=tool_result.tool_name, success=tool_result.success,
+                            error_code=tool_result.error.get("code") if tool_result.error else None,
+                        )
                         pending_results[agent_id].append(tool_result)
                         outcome = "dispatched" if tool_result.success else "failed"
                         if dynamic and agent_id not in enqueued_agents:
@@ -548,6 +651,11 @@ class EpisodeOrchestrator:
                         model_call=model_call, observed_messages=tuple(observation.messages),
                         observed_tool_results=results_for_turn,
                     ))
+                    self._notify_progress(
+                        "agent_turn_finished", episode_id=episode_id,
+                        step_index=step_index, agent_id=agent.agent_id,
+                        agent_name=agent.name, outcome=outcome,
+                    )
                     continue
                 except Exception as exc:
                     if not dynamic or model_call is None:
@@ -576,6 +684,12 @@ class EpisodeOrchestrator:
                         observed_messages=tuple(observation.messages) if observation else (),
                         observed_tool_results=results_for_turn if observation else (),
                     ))
+                    self._notify_progress(
+                        "agent_turn_failed", episode_id=episode_id,
+                        step_index=step_index, agent_id=agent.agent_id,
+                        agent_name=agent.name, phase=phase.value,
+                        error_type=type(exc).__name__,
+                    )
                     break
 
             if failure is None:
@@ -614,6 +728,13 @@ class EpisodeOrchestrator:
 
         self.context_manager.clear_episode(episode_id)
         ended_at = datetime.now(timezone.utc)
+
+        self._notify_progress(
+            "episode_finished", episode_id=episode_id,
+            status="failed" if failure else "completed",
+            termination_reason=termination_reason or ("failed" if failure else None),
+            turns=len(turns), cleanup_succeeded=cleanup_succeeded,
+        )
 
         return EpisodeResult(
             episode_id=episode_id,

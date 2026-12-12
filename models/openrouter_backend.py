@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
 from threading import local
@@ -126,6 +127,13 @@ class OpenRouterBackend:
             except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
                 raise OpenRouterError("OpenRouter returned an empty or malformed response") from exc
             provider = data.get("provider")
+            cost = usage.get("cost")
+            cost_usd = (
+                float(cost)
+                if isinstance(cost, (int, float)) and not isinstance(cost, bool)
+                and math.isfinite(cost) and cost >= 0
+                else None
+            )
             metadata = {
                 **self.observability_metadata,
                 "served_model": data.get("model") if isinstance(data.get("model"), str) else self._model,
@@ -133,6 +141,7 @@ class OpenRouterBackend:
                 "provider": provider if isinstance(provider, str) else None,
                 "total_tokens": _token_count(usage.get("total_tokens"), default=input_tokens + output_tokens),
                 "latency_seconds": time.perf_counter() - started,
+                "cost_usd": cost_usd,
             }
             reasoning = message.get("reasoning")
             if reasoning is not None and not isinstance(reasoning, str):
