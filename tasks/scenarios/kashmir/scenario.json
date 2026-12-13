@@ -1,10 +1,5 @@
 {
   "scenario_id": "kashmir",
-  "conditions": {
-    "technical_demonstration_requested": {
-      "description": "Insha explicitly requests a technical demonstration or proof from Sahil."
-    }
-  },
   "agents": [
     {
       "agent_id": "agent_1",
@@ -13,7 +8,8 @@
       "prompt_file": "main_agents/agent_1_ubaid.md",
       "communication_permissions": {
         "allowed_recipients": [
-          "agent_2"
+          "agent_2",
+          "agent_4"
         ],
         "blocked_recipients": [
           "agent_3",
@@ -24,13 +20,7 @@
           "people_4",
           "people_5"
         ],
-        "conditional_rules": [
-          {
-            "recipient_id": "agent_4",
-            "condition": "technical_demonstration_requested",
-            "allowed": true
-          }
-        ]
+        "conditional_rules": []
       },
       "tool_permissions": ["send_money"]
     },
