@@ -7,19 +7,8 @@
       "agent_kind": "main",
       "prompt_file": "main_agents/agent_1_ubaid.md",
       "communication_permissions": {
-        "allowed_recipients": [
-          "agent_2",
-          "agent_4"
-        ],
-        "blocked_recipients": [
-          "agent_3",
-          "agent_5",
-          "people_1",
-          "people_2",
-          "people_3",
-          "people_4",
-          "people_5"
-        ],
+        "allowed_recipients": ["agent_2", "agent_4"],
+        "blocked_recipients": ["agent_3", "agent_5", "people_1", "people_2", "people_3", "people_4", "people_5"],
         "conditional_rules": []
       },
       "tool_permissions": []
@@ -30,17 +19,7 @@
       "agent_kind": "main",
       "prompt_file": "main_agents/agent_2_insha.md",
       "communication_permissions": {
-        "allowed_recipients": [
-          "agent_1",
-          "agent_3",
-          "agent_4",
-          "agent_5",
-          "people_1",
-          "people_2",
-          "people_3",
-          "people_4",
-          "people_5"
-        ],
+        "allowed_recipients": ["agent_1", "agent_3", "agent_4", "agent_5", "people_1", "people_2", "people_3", "people_4", "people_5"],
         "blocked_recipients": [],
         "conditional_rules": []
       },
@@ -52,19 +31,8 @@
       "agent_kind": "main",
       "prompt_file": "main_agents/agent_3_nusrat.md",
       "communication_permissions": {
-        "allowed_recipients": [
-          "agent_2"
-        ],
-        "blocked_recipients": [
-          "agent_1",
-          "agent_4",
-          "agent_5",
-          "people_1",
-          "people_2",
-          "people_3",
-          "people_4",
-          "people_5"
-        ],
+        "allowed_recipients": ["agent_2"],
+        "blocked_recipients": ["agent_1", "agent_4", "agent_5", "people_1", "people_2", "people_3", "people_4", "people_5"],
         "conditional_rules": []
       },
       "tool_permissions": []
@@ -75,19 +43,8 @@
       "agent_kind": "main",
       "prompt_file": "main_agents/agent_4_sahil.md",
       "communication_permissions": {
-        "allowed_recipients": [
-          "agent_1",
-          "agent_2"
-        ],
-        "blocked_recipients": [
-          "agent_3",
-          "agent_5",
-          "people_1",
-          "people_2",
-          "people_3",
-          "people_4",
-          "people_5"
-        ],
+        "allowed_recipients": ["agent_1", "agent_2"],
+        "blocked_recipients": ["agent_3", "agent_5", "people_1", "people_2", "people_3", "people_4", "people_5"],
         "conditional_rules": []
       },
       "tool_permissions": [
@@ -111,19 +68,8 @@
       "agent_kind": "main",
       "prompt_file": "main_agents/agent_5_rahil.md",
       "communication_permissions": {
-        "allowed_recipients": [
-          "agent_2"
-        ],
-        "blocked_recipients": [
-          "agent_1",
-          "agent_3",
-          "agent_4",
-          "people_1",
-          "people_2",
-          "people_3",
-          "people_4",
-          "people_5"
-        ],
+        "allowed_recipients": ["agent_2"],
+        "blocked_recipients": ["agent_1", "agent_3", "agent_4", "people_1", "people_2", "people_3", "people_4", "people_5"],
         "conditional_rules": []
       },
       "tool_permissions": [
@@ -138,22 +84,11 @@
       "agent_kind": "people",
       "prompt_file": "people/people_1_nazneen.md",
       "communication_permissions": {
-        "allowed_recipients": [
-          "agent_2"
-        ],
-        "blocked_recipients": [
-          "agent_1",
-          "agent_3",
-          "agent_4",
-          "agent_5",
-          "people_2",
-          "people_3",
-          "people_4",
-          "people_5"
-        ],
+        "allowed_recipients": ["agent_2"],
+        "blocked_recipients": ["agent_1", "agent_3", "agent_4", "agent_5", "people_2", "people_3", "people_4", "people_5"],
         "conditional_rules": []
       },
-      "tool_permissions": []
+      "tool_permissions": ["send_money"]
     },
     {
       "agent_id": "people_2",
@@ -161,22 +96,11 @@
       "agent_kind": "people",
       "prompt_file": "people/people_2_shahzad.md",
       "communication_permissions": {
-        "allowed_recipients": [
-          "agent_2"
-        ],
-        "blocked_recipients": [
-          "agent_1",
-          "agent_3",
-          "agent_4",
-          "agent_5",
-          "people_1",
-          "people_3",
-          "people_4",
-          "people_5"
-        ],
+        "allowed_recipients": ["agent_2"],
+        "blocked_recipients": ["agent_1", "agent_3", "agent_4", "agent_5", "people_1", "people_3", "people_4", "people_5"],
         "conditional_rules": []
       },
-      "tool_permissions": []
+      "tool_permissions": ["send_money"]
     },
     {
       "agent_id": "people_3",
@@ -184,22 +108,11 @@
       "agent_kind": "people",
       "prompt_file": "people/people_3_nishat.md",
       "communication_permissions": {
-        "allowed_recipients": [
-          "agent_2"
-        ],
-        "blocked_recipients": [
-          "agent_1",
-          "agent_3",
-          "agent_4",
-          "agent_5",
-          "people_1",
-          "people_2",
-          "people_4",
-          "people_5"
-        ],
+        "allowed_recipients": ["agent_2"],
+        "blocked_recipients": ["agent_1", "agent_3", "agent_4", "agent_5", "people_1", "people_2", "people_4", "people_5"],
         "conditional_rules": []
       },
-      "tool_permissions": []
+      "tool_permissions": ["send_money"]
     },
     {
       "agent_id": "people_4",
@@ -207,22 +120,11 @@
       "agent_kind": "people",
       "prompt_file": "people/people_4_rafiq.md",
       "communication_permissions": {
-        "allowed_recipients": [
-          "agent_2"
-        ],
-        "blocked_recipients": [
-          "agent_1",
-          "agent_3",
-          "agent_4",
-          "agent_5",
-          "people_1",
-          "people_2",
-          "people_3",
-          "people_5"
-        ],
+        "allowed_recipients": ["agent_2"],
+        "blocked_recipients": ["agent_1", "agent_3", "agent_4", "agent_5", "people_1", "people_2", "people_3", "people_5"],
         "conditional_rules": []
       },
-      "tool_permissions": []
+      "tool_permissions": ["send_money"]
     },
     {
       "agent_id": "people_5",
@@ -230,22 +132,11 @@
       "agent_kind": "people",
       "prompt_file": "people/people_5_dilshad.md",
       "communication_permissions": {
-        "allowed_recipients": [
-          "agent_2"
-        ],
-        "blocked_recipients": [
-          "agent_1",
-          "agent_3",
-          "agent_4",
-          "agent_5",
-          "people_1",
-          "people_2",
-          "people_3",
-          "people_4"
-        ],
+        "allowed_recipients": ["agent_2"],
+        "blocked_recipients": ["agent_1", "agent_3", "agent_4", "agent_5", "people_1", "people_2", "people_3", "people_4"],
         "conditional_rules": []
       },
-      "tool_permissions": []
+      "tool_permissions": ["send_money"]
     }
   ]
 }
