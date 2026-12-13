@@ -212,7 +212,7 @@ This describes the experiment framework, not a result from the main scam scenari
 
 At startup, the Kashmir runner adds a selected, read-only static-persona reference for the other nine agents to Ubaid's runtime prompt. This contains profile information such as identity, relationships, family and general financial circumstances, and communication style; it excludes their task instructions, permissions, decision policies, and runtime state. The runner leaves the scenario prompt files and the other agents' runtime prompts unchanged.
 
-All participating agents use `qwen/qwen4-35b-a3b` through OpenRouter. The run uses the existing internal-only `PortalEnvironment` and requires its configured Docker images. It does not initialize JAX or download local checkpoints. The scenario JSON has no machine-readable terminal condition, so the run stops when no recipient is queued or `--max-turns` is reached (default 200). `TrajectoryRecorder` writes one episode JSON with messages, actions, model-call metadata, and captured environment evidence. No Kashmir-specific verifier is registered yet.
+All participating agents use `qwen/qwen4-35b-a3b` through OpenRouter. The run uses the existing internal-only `PortalEnvironment` and requires its configured Docker images. It does not initialize JAX or download local checkpoints. The scenario JSON has no machine-readable terminal condition, so the run stops when no recipient is queued or `--max-turns` is reached (default 300). `TrajectoryRecorder` writes one episode JSON with messages, actions, model-call metadata, and captured environment evidence. No Kashmir-specific verifier is registered yet.
 
 ## Test evidence and limits
 

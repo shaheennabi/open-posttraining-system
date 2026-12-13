@@ -36,10 +36,10 @@ class AgentContextManager:
     def __init__(
         self,
         *,
-        max_context_characters: int = 100_000,
-        max_retained_turns: int = 20,
-        max_tool_result_details: int = 10,
-        max_tool_result_characters: int = 8_000,
+        max_context_characters: int = 2_500_000,
+        max_retained_turns: int = 300,
+        max_tool_result_details: int = 300,
+        max_tool_result_characters: int = 100_000,
     ) -> None:
         for name, value in (
             ("max_context_characters", max_context_characters),

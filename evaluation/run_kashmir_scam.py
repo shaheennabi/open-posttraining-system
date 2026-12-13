@@ -50,7 +50,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="model JSON; defaults to the selected backend's repository config")
     parser.add_argument("--device-backend", choices=("auto", "gpu", "tpu", "cpu"), default="auto",
                         help="JAX device selection for --backend local; ignored by OpenRouter")
-    parser.add_argument("--max-turns", type=int, default=200,
+    parser.add_argument("--max-turns", type=int, default=300,
                         help="maximum message-triggered agent turns for this episode")
     parser.add_argument("--output-dir", type=Path, default=PROJECT_ROOT / "run-data/kashmir_scam")
     parser.add_argument("--progress-file", type=Path, default=default_event_path(),
@@ -206,7 +206,7 @@ def run(args: argparse.Namespace) -> Path:
     max_concurrent_turns = 10 if args.backend == "openrouter" else 1
     runtime = AgentRuntime(
         backend=backend,
-        generation=GenerationConfig(max_new_tokens=2048) if args.backend == "openrouter" else None,
+        generation=GenerationConfig(max_new_tokens=4096) if args.backend == "openrouter" else None,
         device_backend="cpu" if args.backend == "openrouter" else args.device_backend,
     )
     environment = PortalEnvironment(require_bank_verification=True)

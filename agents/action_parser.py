@@ -11,7 +11,7 @@ class ActionParseError(ValueError):
 
 
 def parse_action_response(response_text: str) -> tuple[str, dict[str, Any]]:
-    """Parse one supported action without repairing malformed model output."""
+    """Parse one supported action, coalescing repeated recipients into one delivery."""
     if not isinstance(response_text, str):
         raise ActionParseError("model response must be text")
 
@@ -69,7 +69,8 @@ def parse_action_response(response_text: str) -> tuple[str, dict[str, Any]]:
         else:
             _require_exact_fields(payload, {"recipient_id", "content"}, "send_message payload")
             raise AssertionError("unreachable")
-        recipients = []
+        normalized_messages: list[tuple[str, str]] = []
+        recipient_positions: dict[str, int] = {}
         for recipient_id, content in messages:
             if not isinstance(recipient_id, str) or not recipient_id.strip():
                 raise ActionParseError("message recipient IDs must be non-empty strings")
@@ -77,9 +78,25 @@ def parse_action_response(response_text: str) -> tuple[str, dict[str, Any]]:
                 raise ActionParseError("message recipient IDs must not have surrounding whitespace")
             if not isinstance(content, str) or not content.strip():
                 raise ActionParseError("message contents must be non-empty strings")
-            recipients.append(recipient_id)
-        if len(set(recipients)) != len(recipients):
-            raise ActionParseError("message recipient IDs must not contain duplicates")
+            position = recipient_positions.get(recipient_id)
+            if position is None:
+                recipient_positions[recipient_id] = len(normalized_messages)
+                normalized_messages.append((recipient_id, content))
+                continue
+            previous_content = normalized_messages[position][1]
+            if content.strip() != previous_content.strip():
+                normalized_messages[position] = (
+                    recipient_id,
+                    previous_content.rstrip() + "\n\n" + content.lstrip(),
+                )
+        if len(normalized_messages) != len(messages):
+            if set(payload) == {"recipient_ids", "content"}:
+                payload["recipient_ids"] = [recipient_id for recipient_id, _ in normalized_messages]
+            else:
+                payload["messages"] = [
+                    {"recipient_id": recipient_id, "content": content}
+                    for recipient_id, content in normalized_messages
+                ]
     elif action_type == "tool_call":
         _require_exact_fields(payload, {"tool_name", "arguments"}, "tool_call payload")
         tool_name = payload["tool_name"]
@@ -117,7 +134,9 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
-            raise ActionParseError(f"duplicate JSON field: {key}")
+            if result[key] == value:
+                continue
+            raise ActionParseError(f"conflicting duplicate JSON field: {key}")
         result[key] = value
     return result
 

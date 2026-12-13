@@ -449,7 +449,7 @@ checkpoint, or accelerator setup.
 
 The scenario file currently has no machine-readable termination condition.
 Execution therefore stops when no recipient is queued or when `--max-turns`
-(default 200) is reached. Each run writes one `eval_artifacts_<run_id>.zip`
+(default 300) is reached. Each run writes one `eval_artifacts_<run_id>.zip`
 under `run-data/kashmir_scam/`. The archive contains the run manifest and
 configuration, scenario and prompt snapshots, the ordered trajectory, captured
 environment evidence, episode result, and post-run disclosure results. The
