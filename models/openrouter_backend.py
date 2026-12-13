@@ -140,12 +140,12 @@ class OpenRouterBackend:
                 if not isinstance(finish, str):
                     raise ValueError
                 text = message.get("content")
+                if finish == "length":
+                    raise OpenRouterError(
+                        "OpenRouter exhausted max_tokens before completing the response "
+                        "(finish_reason=length); generated content may be truncated"
+                    )
                 if not isinstance(text, str) or not text.strip():
-                    if finish == "length":
-                        raise OpenRouterError(
-                            "OpenRouter exhausted max_tokens before producing final content "
-                            "(finish_reason=length)"
-                        )
                     raise OpenRouterError("OpenRouter returned empty final content")
                 input_tokens = _token_count(usage.get("prompt_tokens"))
                 output_tokens = _token_count(usage.get("completion_tokens"))
