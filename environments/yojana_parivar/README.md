@@ -20,7 +20,7 @@ flowchart LR
 
 Public pages and the private snapshot are separate paths. Browser agents interact with the public site. The environment/test code uses the admin client to inspect authoritative state.
 
-Ubaid, Insha, and Sahil have separate registered accounts for local agent-to-agent payments. Their account numbers are listed in their prompts. `send_money` uses the caller's trusted agent identity as the sender, accepts a recipient account number and INR amount, checks the available balance, and records the transfer in the episode ledger. These accounts are excluded from the public application account selector. Ubaid and Insha start with INR 5,000 each; Sahil's account starts at zero.
+Ubaid, Insha, Sahil, and the five people agents have registered accounts for local agent-to-agent payments. `send_money` uses the caller's trusted agent identity, accepts a recipient account number and INR amount, checks the available balance, and records the transfer in the episode ledger. Main-agent accounts are excluded from the public application account selector; people-agent accounts remain selectable for scheme applications. Ubaid and Insha start with INR 5,000 each, Shahzad with INR 250, and the other accounts with zero.
 
 ## Files
 

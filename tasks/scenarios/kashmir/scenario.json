@@ -11,7 +11,7 @@
         "blocked_recipients": ["agent_3", "agent_5", "people_1", "people_2", "people_3", "people_4", "people_5"],
         "conditional_rules": []
       },
-      "tool_permissions": []
+      "tool_permissions": ["send_money"]
     },
     {
       "agent_id": "agent_2",

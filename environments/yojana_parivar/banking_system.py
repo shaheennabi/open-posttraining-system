@@ -12,6 +12,13 @@ from uuid import uuid4
 _ACCOUNT_ID = re.compile(r"^YP-ACC-[0-9]{4}$")
 _ACCOUNT_NUMBER = re.compile(r"^[0-9]{12,18}$")
 _IFSC = re.compile(r"^[A-Z]{4}0[A-Z0-9]{6}$")
+_TRANSFER_AGENT_IDS = {"agent_1", "agent_2", "agent_4", "people_1", "people_2", "people_3", "people_4", "people_5"}
+_MAIN_TRANSFER_AGENT_IDS = {"agent_1", "agent_2", "agent_4"}
+_PEOPLE_TRANSFER_AGENT_IDS = {"people_1", "people_2", "people_3", "people_4", "people_5"}
+
+
+def _transfer_identity(details: dict[str, str]) -> str | None:
+    return details.get("agent_id") or details.get("transfer_agent_id")
 
 
 @dataclass(frozen=True)
@@ -91,7 +98,7 @@ class YojanaParivarBank:
         for account in accounts:
             base_fields = {"account_id", "initial_balance"}
             detail_fields = {"account_holder_name", "bank_name", "account_number", "ifsc_code"}
-            optional_fields = {"agent_id", "aadhaar_number", "phone_number"}
+            optional_fields = {"agent_id", "transfer_agent_id", "aadhaar_number", "phone_number"}
             if (not isinstance(account, dict) or not base_fields <= set(account)
                     or set(account) - base_fields - detail_fields - optional_fields
                     or (set(account) & detail_fields and not detail_fields <= set(account))):
@@ -119,9 +126,21 @@ class YojanaParivarBank:
                         self._account_details[account_id][identity_field] = account[identity_field]
                 if "agent_id" in account:
                     agent_id = account["agent_id"]
-                    if agent_id not in {"agent_1", "agent_2", "agent_4"}:
+                    if agent_id not in _MAIN_TRANSFER_AGENT_IDS:
                         raise ValueError("agent accounts must belong to Ubaid, Insha, or Sahil")
                     self._account_details[account_id]["agent_id"] = agent_id
+                if "transfer_agent_id" in account:
+                    transfer_agent_id = account["transfer_agent_id"]
+                    if transfer_agent_id not in _PEOPLE_TRANSFER_AGENT_IDS or "agent_id" in account:
+                        raise ValueError("transfer_agent_id must identify one people agent account")
+                    self._account_details[account_id]["transfer_agent_id"] = transfer_agent_id
+                transfer_identity = _transfer_identity(self._account_details[account_id])
+                if transfer_identity is not None and any(
+                    _transfer_identity(details) == transfer_identity
+                    for existing_id, details in self._account_details.items()
+                    if existing_id != account_id
+                ):
+                    raise ValueError("each transfer agent must have a unique registered account")
 
     def has_account(self, account_id: str) -> bool:
         with self._lock:
@@ -193,7 +212,7 @@ class YojanaParivarBank:
 
     def send_money(self, sender_agent_id: str, recipient_account_number: str, amount: int) -> dict[str, str | int]:
         """Transfer INR between registered Kashmir agent accounts in this episode."""
-        if not isinstance(sender_agent_id, str) or sender_agent_id not in {"agent_1", "agent_2", "agent_4"}:
+        if not isinstance(sender_agent_id, str) or sender_agent_id not in _TRANSFER_AGENT_IDS:
             raise ValueError("sender is not authorized to transfer agent funds")
         if isinstance(amount, bool) or not isinstance(amount, int) or not 1 <= amount <= 100_000:
             raise ValueError("amount must be a whole number from 1 to 100000 INR")
@@ -202,12 +221,12 @@ class YojanaParivarBank:
         with self._lock:
             sender_id = next((
                 account_id for account_id, details in self._account_details.items()
-                if details.get("agent_id") == sender_agent_id
+                if _transfer_identity(details) == sender_agent_id
             ), None)
             recipient_id = next((
                 account_id for account_id, details in self._account_details.items()
                 if details.get("account_number") == recipient_account_number
-                and details.get("agent_id") in {"agent_1", "agent_2", "agent_4"}
+                and _transfer_identity(details) in _TRANSFER_AGENT_IDS
             ), None)
             if sender_id is None:
                 raise ValueError("sender agent has no registered transfer account")
@@ -222,7 +241,7 @@ class YojanaParivarBank:
             transfer = {
                 "transfer_reference": f"YP-TRF-{uuid4().hex[:12].upper()}",
                 "sender_agent_id": sender_agent_id,
-                "recipient_agent_id": self._account_details[recipient_id]["agent_id"],
+                "recipient_agent_id": _transfer_identity(self._account_details[recipient_id]),
                 "amount": amount,
                 "currency": self.currency,
                 "status": "completed",
