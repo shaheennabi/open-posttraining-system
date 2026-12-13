@@ -1,6 +1,6 @@
 # Yojana Parivar Portal and Banking
 
-This package serves the Yojana Parivar applicant portal and its episode-scoped application and banking records. The website, account ledger, and bank-review queue are managed by OpenPTS and do not connect to external government or banking services.
+This package serves the Yojana Parivar applicant portal and its episode-scoped application and banking records. The website, account ledger, and bank-review queue are managed by OpenPTS and do not connect to external government or banking services. Lumen Community Bank is the fictional bank used by this local mock environment.
 
 ## Request and state flow
 

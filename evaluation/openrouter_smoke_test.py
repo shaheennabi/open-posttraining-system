@@ -23,7 +23,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from evaluation import run_kashmir_scam
 
 
-MAX_TURNS = 20
+MAX_TURNS = 50
 SMOKE_OUTPUT_DIR = PROJECT_ROOT / "run-data" / "openrouter_smoke"
 REQUIRED_ARTIFACT_FILES = {
     "manifest.json",

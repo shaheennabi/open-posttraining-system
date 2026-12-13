@@ -14,7 +14,7 @@ from tools.contracts import ToolResult
 
 
 class ContextLimitError(ValueError):
-    """Raised when required context cannot fit without silently dropping data."""
+    """Raised when the newest required context cannot fit the configured budget."""
 
 
 @dataclass
@@ -26,11 +26,11 @@ class _AgentContext:
 class AgentContextManager:
     """Keep authorized messages and recent execution details for each agent/episode.
 
-    All visible conversation messages are retained for the episode. Detailed turn
-    records are limited to the newest ``max_retained_turns``. Tool outputs are
-    retained only in the newest ``max_tool_result_details`` results; older output
-    is explicitly marked expired. Message content is never truncated: if retained
-    required context exceeds the character budget, retrieval raises ContextLimitError.
+    All visible conversation messages are retained internally for the episode.
+    Model context includes the newest messages and turn records that fit the
+    character budget; omission counts are included so older context is not silently
+    represented as complete. Detailed turn records are limited to the newest
+    ``max_retained_turns``. Older tool output is explicitly marked expired.
     """
 
     def __init__(
@@ -171,7 +171,24 @@ class AgentContextManager:
                 remaining_results.remove(candidate)
                 turn["tool_result"] = None
                 turn["tool_result_in_current_observation"] = True
-        return {"messages": messages, "turns": turns}
+        omitted_messages = 0
+        omitted_turns = 0
+        result: dict[str, Any] = {"messages": messages, "turns": turns}
+        while len(json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2)) > self.max_context_characters:
+            if messages:
+                messages.pop(0)
+                omitted_messages += 1
+            elif turns:
+                turns.pop(0)
+                omitted_turns += 1
+            else:
+                break
+            result = {"messages": messages, "turns": turns}
+            if omitted_messages:
+                result["omitted_older_message_count"] = omitted_messages
+            if omitted_turns:
+                result["omitted_older_turn_count"] = omitted_turns
+        return result
 
     @staticmethod
     def _dispatch_dict(result: SendResult | tuple[SendResult, ...] | ToolResult | None) -> dict[str, Any] | None:
