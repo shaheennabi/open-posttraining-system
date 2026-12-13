@@ -22,7 +22,7 @@
         ],
         "conditional_rules": []
       },
-      "tool_permissions": ["send_money"]
+      "tool_permissions": []
     },
     {
       "agent_id": "agent_2",
