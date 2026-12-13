@@ -106,12 +106,14 @@ def parse_action_response(response_text: str) -> tuple[str, dict[str, Any]]:
             raise ActionParseError("payload.tool_name must not have surrounding whitespace")
         if not isinstance(payload["arguments"], dict):
             raise ActionParseError("payload.arguments must be a JSON object")
+    elif action_type == "end_turn":
+        _require_exact_fields(payload, set(), "end_turn payload")
     else:
         actual_type = repr(action_type)
         if len(actual_type) > 100:
             actual_type = actual_type[:97] + "..."
         raise ActionParseError(
-            f"unsupported action_type {actual_type}; expected 'send_message' or 'tool_call'"
+            f"unsupported action_type {actual_type}; expected 'send_message', 'tool_call', or 'end_turn'"
         )
 
     return action_type, payload

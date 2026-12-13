@@ -23,7 +23,7 @@ OPENPTS_ACTION_FORMAT = {
         "schema": {
             "type": "object",
             "properties": {
-                "action_type": {"type": "string", "enum": ["send_message", "tool_call"]},
+                "action_type": {"type": "string", "enum": ["send_message", "tool_call", "end_turn"]},
                 "payload": {"type": "object"},
             },
             "required": ["action_type", "payload"],

@@ -549,7 +549,7 @@ class EpisodeOrchestrator:
                     if not isinstance(action, Action):
                         raise TypeError("AgentRuntime must return an Action")
                     action.validate_against(observation)
-                    if action.action_type not in ("send_message", "tool_call"):
+                    if action.action_type not in ("send_message", "tool_call", "end_turn"):
                         raise ValueError(f"unsupported action type: {action.action_type}")
                     self._notify_progress(
                         "action_parsed", episode_id=episode_id, step_index=step_index,
@@ -607,7 +607,7 @@ class EpisodeOrchestrator:
                                 if recipient_id not in enqueued_agents:
                                     pending_agents.append(recipient_id)
                                     enqueued_agents.add(recipient_id)
-                    else:
+                    elif action.action_type == "tool_call":
                         phase = FailurePhase.TOOL_DISPATCH
                         assert dispatcher is not None
                         tool_name = action.payload.get("tool_name")
@@ -638,6 +638,12 @@ class EpisodeOrchestrator:
                         if dynamic and agent_id not in enqueued_agents:
                             pending_agents.append(agent_id)
                             enqueued_agents.add(agent_id)
+                    else:
+                        # The agent chose not to send a message or call a tool this turn.
+                        # No recipient is queued, so the episode ends naturally once all
+                        # other pending agents have finished.
+                        dispatch_result = None
+                        outcome = "ended_turn"
 
                     phase = FailurePhase.CONTEXT
                     context_recorded = True

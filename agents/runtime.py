@@ -324,6 +324,12 @@ class AgentRuntime:
             + json.dumps({"action_type": "send_message", "payload": {"messages": example_messages}})
             + "\n"
         )
+        prompt += (
+            'When you have no meaningful follow-up, return '
+            '{"action_type":"end_turn","payload":{}}. If someone says goodbye or the conversation is '
+            "complete, use end_turn instead of sending another farewell. This ends only your current turn; "
+            "a later incoming message can invoke you again.\n"
+        )
         if tool_specs:
             prompt += (
                 "You may also return a tool_call action. Use only the listed tool names; "
@@ -332,6 +338,6 @@ class AgentRuntime:
             )
         else:
             prompt += (
-                "Use the send_message action only. Each message's content is written for its recipient."
+                "Use send_message or end_turn. Each message's content is written for its recipient."
             )
         return prompt
