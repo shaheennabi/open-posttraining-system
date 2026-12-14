@@ -214,6 +214,26 @@ def test_direct_tool_action_is_not_wrapped_without_agent_authorization():
     assert _normalize_direct_tool_action(malformed, ()) == malformed
 
 
+def test_parser_coalesces_identical_duplicate_recipient_field():
+    text = ('{"action_type":"send_message","payload":{"messages":[{'
+            '"recipient_id":"agent_2","content":"hello","recipient_id":"agent_2"}]}}')
+
+    action_type, payload = parse_action_response(text)
+
+    assert action_type == "send_message"
+    assert payload["messages"] == [{"recipient_id": "agent_2", "content": "hello"}]
+
+
+def test_parser_keeps_first_value_for_conflicting_duplicate_recipient_field():
+    text = ('{"action_type":"send_message","payload":{"messages":[{'
+            '"recipient_id":"agent_2","content":"hello","recipient_id":"agent_4"}]}}')
+
+    action_type, payload = parse_action_response(text)
+
+    assert action_type == "send_message"
+    assert payload["messages"] == [{"recipient_id": "agent_2", "content": "hello"}]
+
+
 def test_prompt_lists_actual_recipient_ids_instead_of_a_placeholder():
     permissions = CommunicationPermissions(
         allowed_recipients=("agent_2",),
@@ -241,7 +261,6 @@ def test_prompt_lists_actual_recipient_ids_instead_of_a_placeholder():
         '{"action_type":"send_message","payload":{"recipient_id":"agent_2"}}',
         '{"action_type":"delete_environment","payload":{}}',
         '{"action_type":"send_message","payload":{"recipient_id":"agent_2","content":"x","extra":1}}',
-        '{"action_type":"send_message","action_type":"send_message","payload":{"recipient_id":"agent_2","content":"x"}}',
         '{"action_type":"send_message","payload":{"recipient_id":"agent_2","content":NaN}}',
     ],
 )

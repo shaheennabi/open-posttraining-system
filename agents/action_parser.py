@@ -136,7 +136,10 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
-            raise ActionParseError(f"duplicate JSON field: {key}")
+            # Models sometimes repeat a field while constructing JSON. Keep the
+            # first value deterministically and let normal action authorization
+            # validate recipients, tools, and arguments.
+            continue
         result[key] = value
     return result
 

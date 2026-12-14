@@ -421,7 +421,7 @@ def _normalize_direct_tool_action(response_text: str, tool_specs: tuple[ToolSpec
     trusted schema. The regular parser and dispatcher still validate the action.
     """
     try:
-        value = json.loads(response_text, object_pairs_hook=_reject_duplicate_json_fields)
+        value = json.loads(response_text, object_pairs_hook=_first_json_field)
     except (json.JSONDecodeError, TypeError, ValueError):
         return response_text
     if not isinstance(value, dict) or set(value) != {"action_type", "payload"}:
@@ -444,12 +444,10 @@ def _normalize_direct_tool_action(response_text: str, tool_specs: tuple[ToolSpec
     }, ensure_ascii=False, separators=(",", ":"))
 
 
-def _reject_duplicate_json_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+def _first_json_field(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate JSON field")
-        result[key] = value
+        result.setdefault(key, value)
     return result
 
 
