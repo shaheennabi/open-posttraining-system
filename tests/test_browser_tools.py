@@ -100,6 +100,16 @@ def test_browser_navigate_rejects_non_portal_origins_before_session_access(url):
     assert browser.calls == []
 
 
+def test_browser_navigate_normalizes_allowed_origin_without_trailing_slash():
+    browser = BrowserStub()
+    tool = next(item for item in browser_tools(browser) if item.spec.name == "browser_navigate")
+
+    result = tool.execute({"url": "http://yojana-parivar:8080"})
+
+    assert result["text"] == "Yojana Parivar portal"
+    assert browser.calls == [("browser_navigate", {"url": "http://yojana-parivar:8080/"})]
+
+
 def test_browser_tool_arguments_are_strict_and_element_ids_are_scoped_tokens():
     browser = BrowserStub()
     tools = {tool.spec.name: tool for tool in browser_tools(browser)}

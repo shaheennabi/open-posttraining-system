@@ -77,6 +77,9 @@ class BrowserTool:
             parsed = urlsplit(url)
             if (parsed.scheme, parsed.netloc) != ("http", "yojana-parivar:8080") or parsed.username or parsed.password:
                 raise ToolExecutionError("blocked_origin", "browser navigation is limited to Yojana Parivar")
+            if not parsed.path:
+                url = url + "/"
+                arguments = {**arguments, "url": url}
         element_id = arguments.get("element_id")
         if element_id is not None and (not isinstance(element_id, str) or not _ELEMENT_ID.fullmatch(element_id)):
             raise ToolExecutionError("invalid_element_id", "element ID must come from the latest browser inspection")

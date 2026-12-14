@@ -90,8 +90,10 @@ class BrowserSession:
         parsed = urlsplit(url)
         if (parsed.scheme, parsed.netloc) != ("http", "yojana-parivar:8080"):
             raise BrowserFailure("blocked_origin", "browser navigation is limited to Yojana Parivar")
-        if parsed.username or parsed.password or not parsed.path.startswith("/"):
+        if parsed.username or parsed.password or (parsed.path and not parsed.path.startswith("/")):
             raise BrowserFailure("invalid_url", "browser URL is not allowed")
+        if not parsed.path:
+            url = url + "/"
         response = self._page.goto(url, wait_until="domcontentloaded")
         self._advance()
         if response is not None and response.status >= 400:
