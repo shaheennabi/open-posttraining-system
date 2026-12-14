@@ -415,11 +415,10 @@ def _action_response_schema(agent: AgentSpec, tool_specs: tuple[ToolSpec, ...]) 
 def _normalize_direct_tool_action(response_text: str, tool_specs: tuple[ToolSpec, ...]) -> str:
     """Wrap a model's direct authorized-tool form in the runtime's canonical action shape.
 
-    Some providers/models emit ``{"action_type": "browser_navigate", "payload":
-    {"arguments": {...}}}`` despite being shown the canonical ``tool_call`` shape.
-    Only normalize an exact top-level object whose tool is present in this agent's
-    trusted ToolSpecs; the regular parser and dispatcher still validate its fields
-    and arguments.
+    Some providers/models emit the tool name as ``action_type`` rather than
+    ``tool_call``. Accept either an ``arguments`` wrapper or direct arguments,
+    but only when the exact tool is authorized and the argument keys match its
+    trusted schema. The regular parser and dispatcher still validate the action.
     """
     try:
         value = json.loads(response_text, object_pairs_hook=_reject_duplicate_json_fields)
@@ -429,14 +428,19 @@ def _normalize_direct_tool_action(response_text: str, tool_specs: tuple[ToolSpec
         return response_text
     tool_name = value.get("action_type")
     payload = value.get("payload")
-    authorized_names = {spec.name for spec in tool_specs}
-    if (not isinstance(tool_name, str) or tool_name not in authorized_names
-            or not isinstance(payload, dict) or set(payload) != {"arguments"}
-            or not isinstance(payload["arguments"], dict)):
+    spec = next((item for item in tool_specs if item.name == tool_name), None)
+    if not isinstance(payload, dict) or spec is None:
+        return response_text
+    arguments = payload.get("arguments") if set(payload) == {"arguments"} else payload
+    if not isinstance(arguments, dict):
+        return response_text
+    properties = spec.input_schema.get("properties", {})
+    required = set(spec.input_schema.get("required", ()))
+    if not set(arguments) <= set(properties) or not required <= set(arguments):
         return response_text
     return json.dumps({
         "action_type": "tool_call",
-        "payload": {"tool_name": tool_name, "arguments": payload["arguments"]},
+        "payload": {"tool_name": tool_name, "arguments": arguments},
     }, ensure_ascii=False, separators=(",", ":"))
 
 

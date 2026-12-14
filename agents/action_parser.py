@@ -136,9 +136,7 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
-            if result[key] == value:
-                continue
-            raise ActionParseError(f"conflicting duplicate JSON field: {key}")
+            raise ActionParseError(f"duplicate JSON field: {key}")
         result[key] = value
     return result
 

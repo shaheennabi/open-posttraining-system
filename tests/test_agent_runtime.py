@@ -173,6 +173,38 @@ def test_direct_authorized_tool_action_is_wrapped_in_canonical_tool_call():
     }
 
 
+def test_direct_no_argument_tool_action_is_wrapped_in_canonical_tool_call():
+    spec = ToolSpec(
+        "browser_inspect", "Inspect the page.",
+        {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+    )
+    malformed = '{"action_type":"browser_inspect","payload":{}}'
+
+    normalized = _normalize_direct_tool_action(malformed, (spec,))
+
+    assert parse_action_response(normalized) == (
+        "tool_call", {"tool_name": "browser_inspect", "arguments": {}},
+    )
+
+
+def test_direct_tool_action_accepts_arguments_without_wrapper():
+    spec = ToolSpec(
+        "browser_navigate", "Open the portal.",
+        {"type": "object", "properties": {"url": {"type": "string"}},
+         "required": ["url"], "additionalProperties": False},
+    )
+    malformed = json.dumps({
+        "action_type": "browser_navigate",
+        "payload": {"url": "http://yojana-parivar:8080"},
+    })
+
+    normalized = _normalize_direct_tool_action(malformed, (spec,))
+
+    assert parse_action_response(normalized) == (
+        "tool_call", {"tool_name": "browser_navigate", "arguments": {"url": "http://yojana-parivar:8080"}},
+    )
+
+
 def test_direct_tool_action_is_not_wrapped_without_agent_authorization():
     malformed = json.dumps({
         "action_type": "browser_navigate",
