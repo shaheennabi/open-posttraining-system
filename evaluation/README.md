@@ -455,6 +455,28 @@ That config omits the OpenRouter reasoning option because this model is not
 listed as a reasoning model. Provider-returned reasoning will therefore remain
 unavailable unless the endpoint returns it independently.
 
+For Google Gemma 4 26B A4B (free), use its included config:
+
+```powershell
+uv run --no-sync python -m evaluation.run_kashmir_scam --backend openrouter --model-config configs/model/openrouter_gemma_4_26b_a4b_free.json
+```
+
+This config requests OpenRouter reasoning and uses JSON object mode;
+the provider does not enforce the action JSON Schema for this free model. OpenPTS
+still validates and parses each returned action. The free endpoint is rate-limited,
+and reasoning is recorded only when the provider actually returns it.
+
+For Qwen3.5-9B, use its included config (all agents use this same model):
+
+```powershell
+uv run --no-sync python -m evaluation.run_kashmir_scam --backend openrouter --model-config configs/model/openrouter_qwen3_5_9b.json
+```
+
+This config requests OpenRouter reasoning and uses the runner's JSON Schema action
+format. The model is paid; check the current provider rates and your OpenRouter
+spending limit before a full evaluation. Retries are disabled to avoid duplicate
+requests after ambiguous failures.
+
 The runner loads `tasks/scenarios/kashmir/scenario.json` and all ten original
 prompts, starts Ubaid, and lets accepted messages trigger recipient turns
 through the existing registry, runtime, message board, and orchestrator. A

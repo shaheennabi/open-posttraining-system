@@ -55,8 +55,11 @@ class OpenRouterBackend:
         self._timeout = self._config.get("timeout_seconds", 90)
         self._max_retries = self._config.get("max_retries", 1)
         self._reasoning_enabled = self._config.get("reasoning_enabled", True)
+        self._response_format_type = self._config.get("response_format_type", "json_schema")
         if not isinstance(self._reasoning_enabled, bool):
             raise ValueError("reasoning_enabled must be a boolean")
+        if self._response_format_type not in {"json_schema", "json_object"}:
+            raise ValueError("response_format_type must be 'json_schema' or 'json_object'")
         if (isinstance(self._timeout, bool) or not isinstance(self._timeout, (int, float))
                 or self._timeout <= 0):
             raise ValueError("timeout_seconds must be positive")
@@ -107,7 +110,11 @@ class OpenRouterBackend:
             "messages": [{"role": "user", "content": request.prompt}],
             "max_tokens": request.generation.max_new_tokens,
             "stream": False,
-            "response_format": OPENPTS_ACTION_FORMAT,
+            "response_format": (
+                OPENPTS_ACTION_FORMAT
+                if self._response_format_type == "json_schema"
+                else {"type": "json_object"}
+            ),
             "provider": {"require_parameters": True},
         }
         if self._reasoning_enabled:
