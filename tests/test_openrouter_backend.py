@@ -130,26 +130,27 @@ def test_records_reasoning_unavailable_when_provider_omits_it(monkeypatch):
     assert result.reasoning_details is None
 
 
-def test_identifies_reasoning_that_exhausts_output_budget(monkeypatch):
+def test_rejects_empty_final_content_when_output_budget_is_exhausted(monkeypatch):
     response_data = {
         "choices": [{"message": {"content": None, "reasoning": "provider reasoning"},
                      "finish_reason": "length"}],
         "usage": {"prompt_tokens": 5156, "completion_tokens": 512},
     }
     backend = _backend(monkeypatch, FakeSession([FakeResponse(data=response_data)]))
-    with pytest.raises(OpenRouterError, match="exhausted max_tokens.*finish_reason=length"):
+    with pytest.raises(OpenRouterError, match="empty final content"):
         backend.generate(ModelRequest("prompt", GenerationConfig(max_new_tokens=512)))
 
 
-def test_rejects_truncated_nonempty_response_when_output_budget_is_exhausted(monkeypatch):
+def test_returns_nonempty_length_finished_text_for_action_parser_to_validate(monkeypatch):
     response_data = {
         "choices": [{"message": {"content": '{"action_type":"send_message","payload":{"messages":['},
                      "finish_reason": "length"}],
         "usage": {"prompt_tokens": 7212, "completion_tokens": 4096},
     }
     backend = _backend(monkeypatch, FakeSession([FakeResponse(data=response_data)]))
-    with pytest.raises(OpenRouterError, match="before completing the response.*truncated"):
-        backend.generate(ModelRequest("prompt", GenerationConfig(max_new_tokens=4096)))
+    response = backend.generate(ModelRequest("prompt", GenerationConfig(max_new_tokens=4096)))
+    assert response.finish_reason == "length"
+    assert response.generated_text.endswith("[")
 
 
 def test_missing_api_key_is_explicit_and_never_sends(monkeypatch):

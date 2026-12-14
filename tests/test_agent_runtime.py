@@ -98,6 +98,21 @@ def test_run_turn_accepts_a_multi_recipient_message_action():
     )
 
 
+def test_complete_action_is_accepted_when_provider_finish_reason_is_length():
+    response = ModelResponse(json.dumps({
+        "action_type": "send_message",
+        "payload": {"messages": [{"recipient_id": "agent_2", "content": "I got your message."}]},
+    }), 3, 120, "length")
+    backend = FakeBackend(response)
+    runtime = AgentRuntime(backend)
+    spec, session, observation = make_inputs()
+
+    action = runtime.run_turn(spec, session, observation)
+
+    assert action.action_type == "send_message"
+    assert action.payload["messages"][0]["recipient_id"] == "agent_2"
+
+
 def test_structured_backend_gets_required_authorized_recipient_fields():
     class StructuredBackend(FakeBackend):
         supports_response_schema = True

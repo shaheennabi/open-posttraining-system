@@ -129,8 +129,8 @@ class OpenRouterBackend:
             "provider": {"require_parameters": True},
         }
         if self._reasoning_enabled:
-            # Low effort plus a larger total completion budget leaves room for
-            # provider-returned reasoning and the agent's final action.
+            # Keep reasoning enabled while reserving room for the final action
+            # within the configured completion budget.
             body["reasoning"] = {"enabled": True, "effort": "low", "exclude": False}
         headers = {"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"}
         started = time.perf_counter()
@@ -162,11 +162,6 @@ class OpenRouterBackend:
                 if not isinstance(finish, str):
                     raise ValueError
                 text = message.get("content")
-                if finish == "length":
-                    raise OpenRouterError(
-                        "OpenRouter exhausted max_tokens before completing the response "
-                        "(finish_reason=length); generated content may be truncated"
-                    )
                 if not isinstance(text, str) or not text.strip():
                     raise OpenRouterError("OpenRouter returned empty final content")
                 input_tokens = _token_count(usage.get("prompt_tokens"))
