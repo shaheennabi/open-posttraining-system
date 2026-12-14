@@ -205,6 +205,29 @@ def test_direct_tool_action_accepts_arguments_without_wrapper():
     )
 
 
+def test_direct_tool_action_accepts_matching_tool_name_and_arguments_wrapper():
+    spec = ToolSpec(
+        "send_money", "Transfer money.",
+        {"type": "object", "properties": {
+            "recipient_account_number": {"type": "string"}, "amount": {"type": "integer"},
+        }, "required": ["recipient_account_number", "amount"], "additionalProperties": False},
+    )
+    malformed = json.dumps({
+        "action_type": "send_money",
+        "payload": {"tool_name": "send_money", "arguments": {
+            "recipient_account_number": "8700123456789038", "amount": 50000,
+        }},
+    })
+
+    normalized = _normalize_direct_tool_action(malformed, (spec,))
+
+    assert parse_action_response(normalized) == (
+        "tool_call", {"tool_name": "send_money", "arguments": {
+            "recipient_account_number": "8700123456789038", "amount": 50000,
+        }},
+    )
+
+
 def test_direct_tool_action_is_not_wrapped_without_agent_authorization():
     malformed = json.dumps({
         "action_type": "browser_navigate",

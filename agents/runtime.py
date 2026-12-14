@@ -431,7 +431,12 @@ def _normalize_direct_tool_action(response_text: str, tool_specs: tuple[ToolSpec
     spec = next((item for item in tool_specs if item.name == tool_name), None)
     if not isinstance(payload, dict) or spec is None:
         return response_text
-    arguments = payload.get("arguments") if set(payload) == {"arguments"} else payload
+    if set(payload) == {"arguments"}:
+        arguments = payload["arguments"]
+    elif set(payload) == {"tool_name", "arguments"} and payload.get("tool_name") == tool_name:
+        arguments = payload["arguments"]
+    else:
+        arguments = payload
     if not isinstance(arguments, dict):
         return response_text
     properties = spec.input_schema.get("properties", {})
