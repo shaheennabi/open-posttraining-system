@@ -7,6 +7,7 @@ Use only with a dedicated OpenRouter key limited to $0.50 or less.
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import sys
@@ -37,12 +38,16 @@ REQUIRED_ARTIFACT_FILES = {
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model-config", type=Path, default=run_kashmir_scam.MODEL_CONFIG,
+                        help="OpenRouter model JSON; defaults to the repository's Qwen4 35B config")
+    cli_args = parser.parse_args()
     if not os.environ.get("OPENROUTER_API_KEY", "").strip():
         raise SystemExit("OPENROUTER_API_KEY is required; no request was made")
 
     with tempfile.TemporaryDirectory(prefix="openpts-openrouter-smoke-") as temp_name:
         temp_dir = Path(temp_name)
-        model_config = json.loads(run_kashmir_scam.MODEL_CONFIG.read_text(encoding="utf-8"))
+        model_config = json.loads(cli_args.model_config.read_text(encoding="utf-8-sig"))
         # Do not retry ambiguous provider failures during this paid check.
         model_config["max_retries"] = 0
         model_config_path = temp_dir / "model.json"
@@ -58,7 +63,7 @@ def main() -> int:
 
         def capped_post(session, url, *post_args, **post_kwargs):
             body = post_kwargs.get("json")
-            if isinstance(body, dict) and body.get("model") == "qwen/qwen4-35b-a3b":
+            if isinstance(body, dict):
                 body = dict(body)
                 body["provider"] = {
                     "sort": "price",

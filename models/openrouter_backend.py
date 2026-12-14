@@ -54,6 +54,9 @@ class OpenRouterBackend:
             raise ValueError("OpenRouter base_url must use the official Chat Completions endpoint")
         self._timeout = self._config.get("timeout_seconds", 90)
         self._max_retries = self._config.get("max_retries", 1)
+        self._reasoning_enabled = self._config.get("reasoning_enabled", True)
+        if not isinstance(self._reasoning_enabled, bool):
+            raise ValueError("reasoning_enabled must be a boolean")
         if (isinstance(self._timeout, bool) or not isinstance(self._timeout, (int, float))
                 or self._timeout <= 0):
             raise ValueError("timeout_seconds must be positive")
@@ -104,12 +107,13 @@ class OpenRouterBackend:
             "messages": [{"role": "user", "content": request.prompt}],
             "max_tokens": request.generation.max_new_tokens,
             "stream": False,
-            # Low effort plus a larger total completion budget leaves room for
-            # both provider-returned reasoning and the agent's final action.
-            "reasoning": {"enabled": True, "effort": "low", "exclude": False},
             "response_format": OPENPTS_ACTION_FORMAT,
             "provider": {"require_parameters": True},
         }
+        if self._reasoning_enabled:
+            # Low effort plus a larger total completion budget leaves room for
+            # provider-returned reasoning and the agent's final action.
+            body["reasoning"] = {"enabled": True, "effort": "low", "exclude": False}
         headers = {"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"}
         started = time.perf_counter()
         for attempt in range(self._max_retries + 1):

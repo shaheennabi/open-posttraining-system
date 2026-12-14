@@ -436,6 +436,25 @@ The same runner accepts `--backend local` to use the existing local JAX/Qwen
 loader and its device/checkpoint validation; pass `--device-backend auto|gpu|tpu|cpu`
 to select a JAX device. Both modes use the same ten-agent evaluation flow.
 
+The OpenRouter runner defaults to `configs/model/openrouter_qwen4_35b_a3b.json`.
+To select any model currently served by OpenRouter, pass a model JSON with the
+same endpoint/provider fields and the desired OpenRouter model ID, for example:
+
+```powershell
+uv run --no-sync python -m evaluation.run_kashmir_scam --backend openrouter --model-config configs/model/my_openrouter_model.json
+```
+
+For Google Gemma 3 4B Instruct, use the included config (all agents use this
+same model):
+
+```powershell
+uv run --no-sync python -m evaluation.run_kashmir_scam --backend openrouter --model-config configs/model/openrouter_gemma_3_4b_it.json
+```
+
+That config omits the OpenRouter reasoning option because this model is not
+listed as a reasoning model. Provider-returned reasoning will therefore remain
+unavailable unless the endpoint returns it independently.
+
 The runner loads `tasks/scenarios/kashmir/scenario.json` and all ten original
 prompts, starts Ubaid, and lets accepted messages trigger recipient turns
 through the existing registry, runtime, message board, and orchestrator. A
@@ -444,8 +463,8 @@ recipients. All agents ready in a wave receive scoped observations and make
 model requests concurrently; resulting messages and tools are applied in stable
 queue order, with newly messaged agents in the next wave. Local JAX mode remains
 single-turn. The runner uses the existing internal-only `PortalEnvironment`, sends
-all participating model requests to `qwen/qwen4-35b-a3b`, and does no JAX,
-checkpoint, or accelerator setup.
+all participating model requests to the model selected by that single backend
+configuration, and does no JAX, checkpoint, or accelerator setup.
 
 The scenario file currently has no machine-readable termination condition.
 Execution therefore stops when no recipient is queued or when `--max-turns`

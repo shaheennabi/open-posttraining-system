@@ -177,8 +177,6 @@ def run(args: argparse.Namespace) -> Path:
                           message="OPENROUTER_API_KEY is required")
             raise RuntimeError("OPENROUTER_API_KEY is required")
         backend = OpenRouterBackend(model_config)
-        if backend.observability_metadata.get("model_name") != "qwen/qwen4-35b-a3b":
-            raise ValueError("the Kashmir OpenRouter run is configured for qwen/qwen4-35b-a3b")
     else:
         # Keep the established local JAX/Qwen loader and its device/checkpoint checks intact.
         from models.qwen3_backend import load_shared_backend
