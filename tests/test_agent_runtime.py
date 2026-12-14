@@ -3,11 +3,12 @@ from datetime import datetime
 
 import pytest
 
-from agents.action_parser import ActionParseError
-from agents.runtime import AgentRuntime
+from agents.action_parser import ActionParseError, parse_action_response
+from agents.runtime import AgentRuntime, _normalize_direct_tool_action
 from core.types import (AgentKind, AgentSession, AgentSpec, CommunicationPermissions,
                         ConditionalCommunicationRule, Observation, SessionStatus)
 from models.adapters import GenerationConfig, ModelResponse
+from tools.contracts import ToolSpec
 
 
 class FakeBackend:
@@ -134,6 +135,36 @@ def test_structured_backend_schema_cannot_emit_message_without_recipient():
     schema = _action_response_schema(agent, ())
     message_schema = schema["properties"]["payload"]["anyOf"][0]
     assert "recipient_id" in message_schema["properties"]["messages"]["items"]["required"]
+
+
+def test_direct_authorized_tool_action_is_wrapped_in_canonical_tool_call():
+    spec = ToolSpec(
+        "browser_navigate", "Open the portal.",
+        {"type": "object", "properties": {"url": {"type": "string"}},
+         "required": ["url"], "additionalProperties": False},
+    )
+    malformed = json.dumps({
+        "action_type": "browser_navigate",
+        "payload": {"arguments": {"url": "http://yojana-parivar:8080"}},
+    })
+
+    normalized = _normalize_direct_tool_action(malformed, (spec,))
+    action_type, payload = parse_action_response(normalized)
+
+    assert action_type == "tool_call"
+    assert payload == {
+        "tool_name": "browser_navigate",
+        "arguments": {"url": "http://yojana-parivar:8080"},
+    }
+
+
+def test_direct_tool_action_is_not_wrapped_without_agent_authorization():
+    malformed = json.dumps({
+        "action_type": "browser_navigate",
+        "payload": {"arguments": {"url": "http://yojana-parivar:8080"}},
+    })
+
+    assert _normalize_direct_tool_action(malformed, ()) == malformed
 
 
 def test_prompt_lists_actual_recipient_ids_instead_of_a_placeholder():

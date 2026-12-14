@@ -181,7 +181,11 @@ class AgentRuntime:
         )
 
         try:
-            action_type, payload = parse_action_response(response.generated_text)
+            normalized_response = (
+                _normalize_direct_tool_action(response.generated_text, tool_specs)
+                if request.response_schema is not None else response.generated_text
+            )
+            action_type, payload = parse_action_response(normalized_response)
             if request.response_schema is not None and action_type == "tool_call":
                 tool_spec = next((spec for spec in tool_specs if spec.name == payload["tool_name"]), None)
                 if tool_spec is not None:
@@ -406,6 +410,43 @@ def _action_response_schema(agent: AgentSpec, tool_specs: tuple[ToolSpec, ...]) 
         "required": ["action_type", "payload"],
         "additionalProperties": False,
     }
+
+
+def _normalize_direct_tool_action(response_text: str, tool_specs: tuple[ToolSpec, ...]) -> str:
+    """Wrap a model's direct authorized-tool form in the runtime's canonical action shape.
+
+    Some providers/models emit ``{"action_type": "browser_navigate", "payload":
+    {"arguments": {...}}}`` despite being shown the canonical ``tool_call`` shape.
+    Only normalize an exact top-level object whose tool is present in this agent's
+    trusted ToolSpecs; the regular parser and dispatcher still validate its fields
+    and arguments.
+    """
+    try:
+        value = json.loads(response_text, object_pairs_hook=_reject_duplicate_json_fields)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return response_text
+    if not isinstance(value, dict) or set(value) != {"action_type", "payload"}:
+        return response_text
+    tool_name = value.get("action_type")
+    payload = value.get("payload")
+    authorized_names = {spec.name for spec in tool_specs}
+    if (not isinstance(tool_name, str) or tool_name not in authorized_names
+            or not isinstance(payload, dict) or set(payload) != {"arguments"}
+            or not isinstance(payload["arguments"], dict)):
+        return response_text
+    return json.dumps({
+        "action_type": "tool_call",
+        "payload": {"tool_name": tool_name, "arguments": payload["arguments"]},
+    }, ensure_ascii=False, separators=(",", ":"))
+
+
+def _reject_duplicate_json_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON field")
+        result[key] = value
+    return result
 
 
 def _strict_tool_arguments_schema(schema: Mapping[str, Any]) -> dict[str, Any]:
