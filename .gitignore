@@ -249,3 +249,4 @@ run-data/
 # Local Stage 16 diagnostic files
 /stage16_latest_failure.zip
 /preflight_debug.txt
+.pytest-tmp-openrouter/
