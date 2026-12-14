@@ -192,7 +192,8 @@ def run(args: argparse.Namespace) -> Path:
                            "role": agent.agent_kind.value} for agent in registry.list_agents()])
     registry = _grant_ubaid_agent_profile_access(registry)
 
-    episode_id = "kashmir-scam-" + uuid4().hex
+    # Keep evaluation labels out of agent-visible observations.
+    episode_id = "episode-" + uuid4().hex
     progress.start_run(
         episode_id,
         model=backend.observability_metadata.get("model_name", "unknown"),
@@ -204,7 +205,10 @@ def run(args: argparse.Namespace) -> Path:
     max_concurrent_turns = 10 if args.backend == "openrouter" else 1
     runtime = AgentRuntime(
         backend=backend,
-        generation=GenerationConfig(max_new_tokens=4096) if args.backend == "openrouter" else None,
+        generation=(
+            GenerationConfig(max_new_tokens=backend.max_completion_tokens)
+            if args.backend == "openrouter" else None
+        ),
         device_backend="cpu" if args.backend == "openrouter" else args.device_backend,
     )
     environment = PortalEnvironment(require_bank_verification=True)

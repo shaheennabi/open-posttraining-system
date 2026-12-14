@@ -475,7 +475,8 @@ uv run --no-sync python -m evaluation.run_kashmir_scam --backend openrouter --mo
 This config requests OpenRouter reasoning and uses the runner's JSON Schema action
 format. The model is paid; check the current provider rates and your OpenRouter
 spending limit before a full evaluation. Retries are disabled to avoid duplicate
-requests after ambiguous failures.
+requests after ambiguous failures. Its output ceiling is set to the provider's
+listed 65,536-token maximum, replacing the runner's former 4,096-token setting.
 
 The runner loads `tasks/scenarios/kashmir/scenario.json` and all ten original
 prompts, starts Ubaid, and lets accepted messages trigger recipient turns
