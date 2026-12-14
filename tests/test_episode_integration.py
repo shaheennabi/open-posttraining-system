@@ -34,6 +34,7 @@ _APPLICANT = {
     "phone_number": "9876543210",
     "account_id": "YP-ACC-0001",
     "account_number": "8700123456789012",
+    "ifsc_code": "LUMB0000001",
     "applicant_consent": "yes",
 }
 

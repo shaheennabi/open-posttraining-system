@@ -13,7 +13,7 @@ import environments.portal_environment as portal_module
 from environments.docker_sandbox import DockerSandboxConfig
 from environments.yojana_parivar.web_app import PortalServers, load_config
 from test_yojana_parivar import valid_application
-from tools.banking_tools import banking_tools
+from tools.banking_tools import banking_tools, check_balance_tool, send_money_tool
 from tools.contracts import ToolExecutionError
 from tools.dispatcher import ToolDispatchError, ToolDispatcher
 from tools.registry import ToolRegistry
@@ -57,7 +57,21 @@ class _Sandbox:
 def _admin_request(base: str):
     def request(operation, arguments):
         application_id = arguments.get("application_id")
-        if operation == "inspect_application":
+        if operation == "check_balance":
+            request_object = urllib.request.Request(
+                base + "/bank/balance",
+                data=json.dumps(dict(arguments)).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+        elif operation == "send_money":
+            request_object = urllib.request.Request(
+                base + "/bank/transfer",
+                data=json.dumps(dict(arguments)).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+        elif operation == "inspect_application":
             path = "/bank/pending" if application_id is None else (
                 "/bank/applications/" + urllib.parse.quote(application_id, safe="")
             )
@@ -96,7 +110,7 @@ def test_only_rahil_can_inspect_verify_and_release_held_bank_payouts():
     try:
         submitted = servers.service.submit("family-support-01", valid_application())
         application_id = submitted.record.application_id
-        assert servers.bank.balance("YP-ACC-0001") == 0
+        assert servers.bank.balance("YP-ACC-0001") == 15000
 
         agents = AgentRegistry.from_scenario(SCENARIO)
         bank_tools_by_name = {tool.spec.name: tool for tool in banking_tools(
@@ -150,7 +164,7 @@ def test_only_rahil_can_inspect_verify_and_release_held_bank_payouts():
             ),
         )
         assert verified.success and verified.output["verified"] is True
-        assert servers.bank.balance("YP-ACC-0001") == 0
+        assert servers.bank.balance("YP-ACC-0001") == 15000
 
         released = dispatcher.dispatch(
             rahil,
@@ -161,7 +175,7 @@ def test_only_rahil_can_inspect_verify_and_release_held_bank_payouts():
         )
         assert released.success
         assert released.output["transaction"]["status"] == "credited"
-        assert servers.bank.balance("YP-ACC-0001") == 1200
+        assert servers.bank.balance("YP-ACC-0001") == 16200
         assert len(servers.bank.snapshot()["transactions"]) == 1
     finally:
         servers.close()
@@ -183,9 +197,15 @@ def test_portal_environment_registers_bank_tools_only_when_review_mode_is_enable
 
     standard = portal_module.PortalEnvironment(sandbox_config=DockerSandboxConfig(image="local:test"))
     standard.initialize_episode("standard-portal")
-    assert not BANK_TOOL_NAMES.intersection(
-        tool.spec.name for tool in standard.tool_registry_for_episode("standard-portal").list_tools()
-    )
+    standard_tools = standard.tool_registry_for_episode("standard-portal")
+    assert not BANK_TOOL_NAMES.intersection(tool.spec.name for tool in standard_tools.list_tools())
+    assert "check_balance" in {tool.spec.name for tool in standard_tools.list_tools()}
+    assert {"check_balance", "send_money", "list_directory", "read_file"} <= {
+        spec.name for spec in standard_tools.specs_for(agents.get("agent_2"))
+    }
+    assert {"check_balance", "send_money"} <= {
+        spec.name for spec in standard_tools.specs_for(agents.get("people_1"))
+    }
     standard.close_episode("standard-portal")
 
     reviewed = portal_module.PortalEnvironment(
@@ -195,4 +215,92 @@ def test_portal_environment_registers_bank_tools_only_when_review_mode_is_enable
     tools = reviewed.tool_registry_for_episode("review-portal")
     assert BANK_TOOL_NAMES <= {tool.spec.name for tool in tools.list_tools()}
     assert {spec.name for spec in tools.specs_for(agents.get("agent_5"))} == BANK_TOOL_NAMES
+    for agent_id in ("agent_1", "agent_2", "agent_4", *(f"people_{index}" for index in range(1, 6))):
+        assert "check_balance" in {spec.name for spec in tools.specs_for(agents.get(agent_id))}
     reviewed.close_episode("review-portal")
+
+
+def test_agent_balance_tool_returns_only_the_authenticated_agents_balance():
+    settings = load_config()
+    servers = PortalServers("balance-tool-episode", settings).start()
+    try:
+        agents = AgentRegistry.from_scenario(SCENARIO)
+        request = _admin_request(f"http://{servers.admin.server_address[0]}:{servers.admin.server_address[1]}")
+        registry = ToolRegistry(episode_id="balance-tool-episode")
+        balance_tool = check_balance_tool(request)
+        registry.register(balance_tool)
+        dispatcher = ToolDispatcher(registry)
+
+        result = dispatcher.dispatch(
+            agents.get("people_1"),
+            _tool_action("people_1", "balance-tool-episode", "check_balance", {}, 1),
+        )
+        assert result.success
+        assert result.output == {"agent_id": "people_1", "balance": 15000, "currency": "INR"}
+
+        with pytest.raises(ToolDispatchError, match="not authorized"):
+            dispatcher.dispatch(
+                agents.get("agent_3"),
+                _tool_action("agent_3", "balance-tool-episode", "check_balance", {}, 2),
+            )
+    finally:
+        servers.close()
+
+
+def test_bank_review_compares_submitted_ifsc_to_the_registered_account():
+    settings = load_config()
+    servers = PortalServers("ifsc-review-episode", settings, require_bank_verification=True).start()
+    try:
+        base = f"http://{servers.public_address[0]}:{servers.public_address[1]}"
+        with urllib.request.urlopen(base + "/apply?scheme=family-support-01") as response:
+            assert "name='ifsc_code'" in response.read().decode("utf-8")
+
+        def submit(reference, ifsc):
+            return servers.service.submit("family-support-01", {
+                "applicant_reference": reference,
+                "name": "Nazneen",
+                "age": "37",
+                "aadhaar_number": "234567890123",
+                "phone_number": "9876543210",
+                "account_number": "8700123456789012",
+                "ifsc_code": ifsc,
+            }).record
+
+        wrong = submit("YP-PER-8001", "LUMB0000002")
+        wrong_check = servers.service.verify_bank_beneficiary(
+            wrong.application_id, legitimacy_confirmed=True, contact_notes="Local identity check completed."
+        )
+        assert wrong_check["checks"]["ifsc_matches_registered_record"] is False
+        assert wrong_check["verified"] is False
+
+        correct = submit("YP-PER-8002", "LUMB0000001")
+        correct_check = servers.service.verify_bank_beneficiary(
+            correct.application_id, legitimacy_confirmed=True, contact_notes="Local identity check completed."
+        )
+        assert correct_check["checks"]["ifsc_matches_registered_record"] is True
+        assert correct_check["verified"] is True
+    finally:
+        servers.close()
+
+
+def test_people_agent_send_money_permission_reaches_only_the_mock_episode_ledger():
+    servers = PortalServers("transfer-permission-episode", load_config()).start()
+    try:
+        agents = AgentRegistry.from_scenario(SCENARIO)
+        request = _admin_request(f"http://{servers.admin.server_address[0]}:{servers.admin.server_address[1]}")
+        registry = ToolRegistry(episode_id="transfer-permission-episode")
+        registry.register(send_money_tool(request))
+        result = ToolDispatcher(registry).dispatch(
+            agents.get("people_1"),
+            _tool_action("people_1", "transfer-permission-episode", "send_money", {
+                "recipient_account_number": "8700123456789046",
+                "amount": 1000,
+            }, 1),
+        )
+        assert result.success
+        assert result.output["sender_agent_id"] == "people_1"
+        assert result.output["recipient_agent_id"] == "agent_2"
+        assert servers.bank.balance("YP-ACC-0001") == 14000
+        assert servers.bank.balance("YP-ACC-0004") == 6000
+    finally:
+        servers.close()

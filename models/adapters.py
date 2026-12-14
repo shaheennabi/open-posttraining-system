@@ -32,12 +32,21 @@ class ModelRequest:
 
     prompt: str
     generation: GenerationConfig = field(default_factory=GenerationConfig)
+    response_schema: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.prompt, str) or not self.prompt.strip():
             raise ValueError("prompt must be a non-empty string")
         if not isinstance(self.generation, GenerationConfig):
             raise ValueError("generation must be a GenerationConfig")
+        if self.response_schema is not None:
+            if not isinstance(self.response_schema, Mapping):
+                raise ValueError("response_schema must be a mapping or None")
+            try:
+                schema = json.loads(json.dumps(dict(self.response_schema), ensure_ascii=False, allow_nan=False))
+            except (TypeError, ValueError) as exc:
+                raise ValueError("response_schema must contain JSON-compatible values") from exc
+            object.__setattr__(self, "response_schema", MappingProxyType(schema))
 
 
 @dataclass(frozen=True)

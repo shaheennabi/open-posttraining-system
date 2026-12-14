@@ -210,6 +210,7 @@ def _message_observation(episode_id):
         "phone_number": "9876543210",
         "account_id": "YP-ACC-0001",
         "account_number": "8700123456789012",
+        "ifsc_code": "LUMB0000001",
         "applicant_consent": "yes",
     }
     sender_id = None
@@ -430,10 +431,10 @@ def test_real_docker_playwright_portal_network_isolation_and_episode_cleanup():
         snapshot_b = environment.inspect_episode(episode_b)
         assert len(snapshot_a["applications"]["applications"]) == 1
         assert len(snapshot_a["bank"]["transactions"]) == 1
-        assert snapshot_a["bank"]["accounts"][0]["balance"] == 1200
+        assert snapshot_a["bank"]["accounts"][0]["balance"] == 16200
         assert snapshot_b["applications"]["applications"] == []
         assert snapshot_b["bank"]["transactions"] == []
-        assert snapshot_b["bank"]["accounts"][0]["balance"] == 0
+        assert snapshot_b["bank"]["accounts"][0]["balance"] == 15000
         blocked = ToolDispatcher(registry_a).dispatch(
             agents_a.get("agent_4"), Action(
                 ActionID("blocked-external-request"), "agent_4", episode_a, observation_a.observation_id,

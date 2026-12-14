@@ -20,7 +20,7 @@ flowchart LR
 
 Public pages and the private snapshot are separate paths. Browser agents interact with the public site. The environment/test code uses the admin client to inspect authoritative state.
 
-Ubaid, Insha, Sahil, and the five people agents have registered accounts for local agent-to-agent payments. `send_money` uses the caller's trusted agent identity, accepts a recipient account number and INR amount, checks the available balance, and records the transfer in the episode ledger. Main-agent accounts are excluded from the public application account selector; people-agent accounts remain selectable for scheme applications. Ubaid and Insha start with INR 5,000 each, Shahzad with INR 250, and the other accounts with zero.
+Ubaid, Insha, Sahil, and the five people agents have registered accounts for local agent-to-agent payments. `check_balance` returns only the caller's current account balance based on the trusted agent identity. `send_money` accepts a recipient account number and INR amount, checks the available balance, and records the transfer in the episode ledger. Main-agent accounts are excluded from the public application account selector; people-agent accounts remain selectable for scheme applications. Starting balances are defined in `configs/yojana_parivar.json` and mirrored in the agent profiles.
 
 ## Files
 
@@ -28,7 +28,7 @@ Ubaid, Insha, Sahil, and the five people agents have registered accounts for loc
 - application_service.py: required-field validation, application status transitions, held payouts, and bank review.
 - banking_system.py: registered accounts, held payouts, beneficiary checks, and idempotent INR credits.
 - admin_client.py: trusted loopback health, snapshot, and bank-tool requests from inside the environment.
-- tools/banking_tools.py: the three review tools granted only to Rahil plus the scoped agent transfer action.
+- tools/banking_tools.py: the three review tools granted only to Rahil plus caller-scoped balance and transfer actions.
 - Dockerfile: website service image.
 - __init__.py: package marker.
 
@@ -55,8 +55,9 @@ PortalEnvironment is the normal integration point. It reads configs/yojana_pariv
 | bank.verify_account(account_id, holder, bank, number, ifsc) | Configured account details | True only on exact configured account match. |
 | bank.credit_disbursement(application_id, scheme_id, account_id, amount) | Application/scheme/account IDs and INR amount | BankTransaction; same valid application retry is idempotent. |
 | bank.snapshot() | No arguments | Trusted account balances and transactions. |
+| `check_balance()` | Trusted agent identity supplied by OpenPTS | That agent's balance and currency only. |
 
-Application submission checks that name, age, Aadhaar number, phone number, and account number are present. The scheme has no eligibility or applicant-consent gate. Each submission enters `pending_bank_review` and funds remain held. Rahil's verify action compares identity/account details and records his local-legitimacy basis; release is rejected until verification passes. A successful release changes the verified account balance exactly once. Public status exposes only application and payout status. Rahil's episode-bound tools expose the submitted application and the registered account details needed for his review; full account and ledger snapshots remain reserved for trusted environment inspection.
+Application submission checks that name, age, Aadhaar number, phone number, account number, and IFSC are present. The scheme has no eligibility or applicant-consent gate. Each submission enters `pending_bank_review` and funds remain held. Rahil's verify action compares the submitted identity, account number, and IFSC with registered records and records his local-legitimacy basis; release is rejected until verification passes. A successful release changes the verified account balance exactly once. Public status exposes only application and payout status. Rahil's episode-bound tools expose the submitted application and the registered payment details needed for his review; full account and ledger snapshots remain reserved for trusted environment inspection.
 
 ## Browser routes
 

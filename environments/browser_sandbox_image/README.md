@@ -1,6 +1,6 @@
 # Browser sandbox image: isolated Playwright control service
 
-This folder contains the browser service source and its Dockerfile. The service owns one headless Playwright Chromium page inside a sandbox container. Host-side tools send allowlisted operations to it; the agent does not receive a raw browser object.
+This folder contains the browser service source and its Dockerfile. The service owns one headless Playwright Chromium page inside a sandbox container. The image seeds `/workspace/bookmarks.txt` into each new workspace volume. Host-side tools send allowlisted operations to it; the agent does not receive a raw browser object.
 
 ## How browser calls travel
 

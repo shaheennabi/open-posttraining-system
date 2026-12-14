@@ -100,6 +100,11 @@ class OpenRouterBackend:
         return self._max_completion_tokens
 
     @property
+    def supports_response_schema(self) -> bool:
+        """Whether this configuration requests JSON Schema structured output."""
+        return self._response_format_type == "json_schema"
+
+    @property
     def configuration_metadata(self) -> dict[str, Any]:
         import hashlib
         return {
@@ -120,11 +125,7 @@ class OpenRouterBackend:
             "messages": [{"role": "user", "content": request.prompt}],
             "max_tokens": request.generation.max_new_tokens,
             "stream": False,
-            "response_format": (
-                OPENPTS_ACTION_FORMAT
-                if self._response_format_type == "json_schema"
-                else {"type": "json_object"}
-            ),
+            "response_format": self._response_format(request),
             "provider": {"require_parameters": True},
         }
         if self._reasoning_enabled:
@@ -203,6 +204,20 @@ class OpenRouterBackend:
             except ValueError as exc:
                 raise OpenRouterError("OpenRouter returned malformed reasoning metadata") from exc
         raise OpenRouterError("OpenRouter request failed")
+
+    def _response_format(self, request: ModelRequest) -> dict[str, Any]:
+        if self._response_format_type == "json_object":
+            return {"type": "json_object"}
+        if request.response_schema is None:
+            return OPENPTS_ACTION_FORMAT
+        return {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "openpts_action",
+                "strict": True,
+                "schema": dict(request.response_schema),
+            },
+        }
 
 
 def _token_count(value: Any, *, default: int = 0) -> int:

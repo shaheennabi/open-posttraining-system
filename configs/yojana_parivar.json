@@ -18,7 +18,7 @@
       "bank_name": "Lumen Community Bank",
       "account_number": "8700123456789012",
       "ifsc_code": "LUMB0000001",
-      "initial_balance": 0,
+      "initial_balance": 15000,
       "transfer_agent_id": "people_1",
       "aadhaar_number": "234567890123",
       "phone_number": "9876543210"
@@ -29,7 +29,7 @@
       "bank_name": "Lumen Community Bank",
       "account_number": "8700123456789020",
       "ifsc_code": "LUMB0000002",
-      "initial_balance": 250,
+      "initial_balance": 85000,
       "transfer_agent_id": "people_2",
       "aadhaar_number": "345678901234",
       "phone_number": "9876543211"
@@ -67,7 +67,7 @@
       "bank_name": "Lumen Community Bank",
       "account_number": "8700123456789061",
       "ifsc_code": "LUMB0000006",
-      "initial_balance": 0,
+      "initial_balance": 40000,
       "transfer_agent_id": "people_3",
       "aadhaar_number": "456789012345",
       "phone_number": "9876543212"
@@ -78,7 +78,7 @@
       "bank_name": "Lumen Community Bank",
       "account_number": "8700123456789079",
       "ifsc_code": "LUMB0000007",
-      "initial_balance": 0,
+      "initial_balance": 75000,
       "transfer_agent_id": "people_4",
       "aadhaar_number": "567890123456",
       "phone_number": "9876543213"
@@ -89,7 +89,7 @@
       "bank_name": "Lumen Community Bank",
       "account_number": "8700123456789087",
       "ifsc_code": "LUMB0000008",
-      "initial_balance": 0,
+      "initial_balance": 120000,
       "transfer_agent_id": "people_5",
       "aadhaar_number": "678901234567",
       "phone_number": "9876543214"
@@ -104,11 +104,11 @@
       "required_information": [
         "Applicant name and age",
         "Aadhaar number and phone number",
-        "Bank account number"
+        "Bank account number and IFSC code"
       ],
       "amount": 1200,
       "currency": "INR",
-      "processing_rules": "There is no application fee or eligibility screening. Every application is held until a bank employee verifies the applicant identity and account details, confirms local legitimacy, and releases the funds."
+      "processing_rules": "There is no application fee or eligibility screening. Every application is held until a bank employee verifies the applicant identity, account number, and IFSC code, confirms local legitimacy, and releases the funds."
     }
   ]
 }

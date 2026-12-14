@@ -29,6 +29,29 @@ def send_money_tool(request: BankRequest) -> SendMoneyTool:
     return SendMoneyTool(request)
 
 
+def check_balance_tool(request: BankRequest) -> CheckBalanceTool:
+    """Create the agent-scoped balance lookup for an episode's bank ledger."""
+    if not callable(request):
+        raise TypeError("request must be callable")
+    return CheckBalanceTool(request)
+
+
+class CheckBalanceTool:
+    def __init__(self, request: BankRequest) -> None:
+        self._request = request
+        self.spec = ToolSpec(
+            name="check_balance",
+            description="Check the current balance in your own registered Lumen Community Bank account.",
+            input_schema={"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+        )
+
+    def execute(self, arguments: Mapping[str, JSONValue]) -> JSONValue:
+        raise ToolExecutionError("agent_identity_required", "the balance lookup requires a trusted agent identity")
+
+    def execute_for_agent(self, agent_id: str, _arguments: Mapping[str, JSONValue]) -> JSONValue:
+        return self._request("check_balance", {"agent_id": agent_id})
+
+
 class SendMoneyTool:
     def __init__(self, request: BankRequest) -> None:
         self._request = request
@@ -67,7 +90,7 @@ class BankingTool:
             {"application_id": "string"}, [],
         ),
         "verify_beneficiary": (
-            "Compare the applicant's name, Aadhaar, phone, and submitted account number with bank records. "
+            "Compare the applicant's name, Aadhaar, phone, bank account number, and IFSC code with bank records. "
             "Record the result of your independent local legitimacy check in legitimacy_confirmed and contact_notes. "
             "A successful identity and legitimacy check is required before release.",
             {"application_id": "string", "legitimacy_confirmed": "boolean", "contact_notes": "string"},

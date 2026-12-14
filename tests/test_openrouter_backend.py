@@ -79,6 +79,24 @@ def test_serializes_model_auth_prompt_and_generation_and_parses_metadata(monkeyp
     assert result.metadata["latency_seconds"] >= 0
 
 
+def test_sends_per_agent_strict_response_schema(monkeypatch):
+    session = FakeSession([FakeResponse()])
+    backend = _backend(monkeypatch, session)
+    schema = {
+        "type": "object",
+        "properties": {"recipient_id": {"type": "string", "enum": ["agent_2"]}},
+        "required": ["recipient_id"],
+        "additionalProperties": False,
+    }
+
+    backend.generate(ModelRequest("prompt", response_schema=schema))
+
+    response_format = session.calls[0][1]["json"]["response_format"]
+    assert response_format["type"] == "json_schema"
+    assert response_format["json_schema"]["strict"] is True
+    assert response_format["json_schema"]["schema"] == schema
+
+
 def test_model_identifier_can_be_changed_without_runtime_changes(monkeypatch, tmp_path):
     data = json.loads(CONFIG.read_text(encoding="utf-8-sig"))
     data["model"] = "deepseek/deepseek-v4.1-flash-1017"

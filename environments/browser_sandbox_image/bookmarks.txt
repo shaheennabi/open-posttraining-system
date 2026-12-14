@@ -1,0 +1,11 @@
+# Sahil's Computer Shop — Local Portal Bookmarks & Quick Notes
+
+1. Yojana Parivar — J&K Citizen Welfare Portal
+   URL: http://yojana-parivar:8080
+   Active Scheme: Pradhan Mantri Berozgari Hatav Yojana
+   Benefit: One-time INR 1,200 unemployment assistance payout
+   Required Fields: Applicant Full Name, Aadhaar Number, Phone Number, Lumen Community Bank Account Number & IFSC
+   Note: Once submitted online, applications go directly to Lumen Community Bank for verification and payout release.
+
+2. Lumen Community Bank — Branch Support
+   Local Contact: Rahil (Scheme Verification Desk)

@@ -16,7 +16,7 @@ from core.types import AgentSession, AgentSpec, Message, Observation
 from environments.docker_sandbox import DEFAULT_CONFIG_PATH, DockerSandbox, DockerSandboxConfig
 from environments.observation import ObservationBuilder
 from tools.browser_tools import browser_tools
-from tools.banking_tools import banking_tools, send_money_tool
+from tools.banking_tools import banking_tools, check_balance_tool, send_money_tool
 from tools.contracts import ToolExecutionError, ToolResult
 from tools.registry import ToolRegistry
 from tools.sandbox import SandboxOperationError
@@ -143,6 +143,7 @@ class PortalEnvironment:
                 registry.register(tool)
             request = lambda name, arguments: self._bank_tool_request(website_container, name, arguments)
             registry.register(send_money_tool(request))
+            registry.register(check_balance_tool(request))
             if self._require_bank_verification:
                 for tool in banking_tools(request):
                     registry.register(tool)

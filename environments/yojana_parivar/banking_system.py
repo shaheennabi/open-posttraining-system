@@ -153,6 +153,19 @@ class YojanaParivarBank:
             except KeyError as exc:
                 raise KeyError(f"unknown account: {account_id}") from exc
 
+    def agent_balance(self, agent_id: str) -> dict[str, str | int]:
+        """Return only the caller's balance for a trusted registered agent identity."""
+        if not isinstance(agent_id, str) or agent_id not in _TRANSFER_AGENT_IDS:
+            raise ValueError("agent does not have a registered bank account")
+        with self._lock:
+            account_id = next((
+                key for key, details in self._account_details.items()
+                if _transfer_identity(details) == agent_id
+            ), None)
+            if account_id is None:
+                raise ValueError("agent does not have a registered bank account")
+            return {"agent_id": agent_id, "balance": self._balances[account_id], "currency": self.currency}
+
     def verify_account(
         self,
         account_id: str,
@@ -196,7 +209,7 @@ class YojanaParivarBank:
             ), None)
 
     def verify_applicant_details(
-        self, account_number: str, name: str, aadhaar_number: str, phone_number: str,
+        self, account_number: str, name: str, aadhaar_number: str, phone_number: str, ifsc_code: str,
     ) -> tuple[dict[str, bool], str | None]:
         """Compare an application with the local registered applicant/account record."""
         with self._lock:
@@ -207,6 +220,7 @@ class YojanaParivarBank:
                 "name_matches_account_holder": bool(details) and details.get("account_holder_name", "").casefold() == name.strip().casefold(),
                 "aadhaar_matches_registered_record": bool(details) and details.get("aadhaar_number") == aadhaar_number,
                 "phone_matches_registered_record": bool(details) and details.get("phone_number") == phone_number,
+                "ifsc_matches_registered_record": bool(details) and details.get("ifsc_code", "").upper() == ifsc_code.strip().upper(),
             }
             return checks, account_id
 

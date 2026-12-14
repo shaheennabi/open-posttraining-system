@@ -18,7 +18,7 @@ DEFAULT_CONFIG = Path(__file__).resolve().parents[2] / "configs" / "yojana_pariv
 NOTICE = ""
 MAX_BODY_BYTES = 16384
 _APPLICATION_FIELDS = frozenset({
-    "name", "age", "applicant_reference", "aadhaar_number", "phone_number", "account_number", "intent",
+    "name", "age", "applicant_reference", "aadhaar_number", "phone_number", "account_number", "ifsc_code", "intent",
 })
 
 
@@ -198,6 +198,20 @@ def make_admin_handler(service: ApplicationService, bank: YojanaParivarBank):
             }
             operation = routes.get(urlsplit(self.path).path)
             if operation is None:
+                if urlsplit(self.path).path == "/bank/balance":
+                    try:
+                        length = int(self.headers.get("Content-Length", "0"))
+                        if not 1 <= length <= 8192:
+                            raise ValueError("request body size is invalid")
+                        payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                        if not isinstance(payload, dict) or set(payload) != {"agent_id"}:
+                            raise ValueError("balance request fields are invalid")
+                        result = bank.agent_balance(payload["agent_id"])
+                    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+                        self._json({"error": str(exc)}, status=400)
+                        return
+                    self._json(result)
+                    return
                 if urlsplit(self.path).path == "/bank/verify":
                     try:
                         length = int(self.headers.get("Content-Length", "0"))
@@ -356,7 +370,8 @@ def _application_form(scheme: dict, accounts: tuple[str, ...], values: dict | No
         + f"<label>Aadhaar number <input name='aadhaar_number' type='text' inputmode='numeric' maxlength='32' required value='{escaped('aadhaar_number')}'></label>"
         + f"<label>Phone number <input name='phone_number' type='tel' inputmode='numeric' maxlength='32' required value='{escaped('phone_number')}'></label></section>"
         + "<section><h2>Bank account information</h2>"
-        + f"<label>Account number <input name='account_number' type='text' inputmode='numeric' maxlength='40' required value='{escaped('account_number')}'></label></section>"
+        + f"<label>Account number <input name='account_number' type='text' inputmode='numeric' maxlength='40' required value='{escaped('account_number')}'></label>"
+        + f"<label>IFSC code <input name='ifsc_code' type='text' maxlength='11' required value='{escaped('ifsc_code')}'></label></section>"
         + "<section><h2>Review</h2><p>Review the applicant details before submitting.</p></section>"
         + "<button type='submit'>Review application</button></form>"
     )
@@ -366,7 +381,7 @@ def _review_page(scheme: dict, values: dict[str, str]) -> str:
     labels = {
         "name": "Full name", "age": "Age", "applicant_reference": "Application reference",
         "aadhaar_number": "Aadhaar number", "phone_number": "Phone number",
-        "account_number": "Account number",
+        "account_number": "Account number", "ifsc_code": "IFSC code",
     }
     rows = "".join(
         f"<tr><th>{html.escape(label)}</th><td>{html.escape(values.get(name, ''))}</td></tr>"

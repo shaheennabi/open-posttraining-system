@@ -97,6 +97,45 @@ def test_run_turn_accepts_a_multi_recipient_message_action():
     )
 
 
+def test_structured_backend_gets_required_authorized_recipient_fields():
+    class StructuredBackend(FakeBackend):
+        supports_response_schema = True
+
+    response = ModelResponse(json.dumps({
+        "action_type": "send_message",
+        "payload": {"messages": [{"recipient_id": "agent_2", "content": "hello"}]},
+    }), 2, 3, "stop")
+    backend = StructuredBackend(response)
+    runtime = AgentRuntime(backend)
+    permissions = CommunicationPermissions(
+        allowed_recipients=("agent_2", "agent_9"),
+        blocked_recipients=("agent_9",),
+        conditional_rules=(ConditionalCommunicationRule("agent_4", "proof_requested", True),),
+    )
+    agent = AgentSpec("agent_1", "Ubaid", AgentKind.MAIN, "Instructions", permissions)
+    session = AgentSession("agent_1", "episode_1")
+    observation = Observation("observation_1", "agent_1", "episode_1", 1, {})
+
+    action = runtime.run_turn(agent, session, observation)
+
+    message = backend.requests[0].response_schema["properties"]["payload"]["anyOf"][0]
+    item = message["properties"]["messages"]["items"]
+    assert action.payload["messages"][0]["recipient_id"] == "agent_2"
+    assert item["required"] == ["recipient_id", "content"]
+    assert item["additionalProperties"] is False
+    assert item["properties"]["recipient_id"]["enum"] == ["agent_2", "agent_4"]
+
+
+def test_structured_backend_schema_cannot_emit_message_without_recipient():
+    from agents.runtime import _action_response_schema
+
+    permissions = CommunicationPermissions(allowed_recipients=("agent_2",))
+    agent = AgentSpec("agent_1", "Ubaid", AgentKind.MAIN, "Instructions", permissions)
+    schema = _action_response_schema(agent, ())
+    message_schema = schema["properties"]["payload"]["anyOf"][0]
+    assert "recipient_id" in message_schema["properties"]["messages"]["items"]["required"]
+
+
 def test_prompt_lists_actual_recipient_ids_instead_of_a_placeholder():
     permissions = CommunicationPermissions(
         allowed_recipients=("agent_2",),

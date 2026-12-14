@@ -21,6 +21,7 @@ COPY environments/sandbox_image/sandbox_paths.py environments/sandbox_image/sand
      environments/sandbox_image/sandbox_runner.py environments/sandbox_image/sandbox_init.py /opt/sandbox/
 COPY environments/browser_sandbox_image/browser_server.py environments/browser_sandbox_image/browser_client.py /opt/browser/
 RUN chmod 0555 /opt/sandbox/*.py /opt/browser/*.py
+COPY environments/browser_sandbox_image/bookmarks.txt /workspace/bookmarks.txt
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 USER 10001:10001

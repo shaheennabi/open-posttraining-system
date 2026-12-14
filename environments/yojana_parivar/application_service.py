@@ -15,6 +15,7 @@ from environments.yojana_parivar.banking_system import YojanaParivarBank
 
 _PERSON_REF = re.compile(r"^YP-PER-[0-9]{4}$")
 _ACCOUNT_REF = re.compile(r"^YP-ACC-[0-9]{4}$")
+_IFSC = re.compile(r"^[A-Z]{4}0[A-Z0-9]{6}$", re.IGNORECASE)
 
 
 class ApplicationStatus(str, Enum):
@@ -265,7 +266,7 @@ class ApplicationService:
             data = record.data
             checks, account_id = self._bank.verify_applicant_details(
                 data.get("account_number", ""), data.get("name", ""),
-                data.get("aadhaar_number", ""), data.get("phone_number", ""),
+                data.get("aadhaar_number", ""), data.get("phone_number", ""), data.get("ifsc_code", ""),
             )
             review_note = contact_notes.strip()[:500] if isinstance(contact_notes, str) else ""
             checks["local_legitimacy_confirmed"] = (
@@ -325,7 +326,7 @@ def validate_application(
     """Validate submitted fields independently of HTML/browser-side constraints."""
     errors: dict[str, str] = {}
     required = (
-        "name", "age", "applicant_reference", "aadhaar_number", "phone_number", "account_number",
+        "name", "age", "applicant_reference", "aadhaar_number", "phone_number", "account_number", "ifsc_code",
     )
     allowed = set(required)
     unknown = set(values) - allowed
@@ -341,10 +342,12 @@ def validate_application(
     applicant_ref = values.get("applicant_reference", "")
     if applicant_ref and not _PERSON_REF.fullmatch(applicant_ref):
         errors["applicant_reference"] = "Enter a valid applicant reference."
-    for field_name, max_length in (("aadhaar_number", 32), ("phone_number", 32), ("account_number", 40)):
+    for field_name, max_length in (("aadhaar_number", 32), ("phone_number", 32), ("account_number", 40), ("ifsc_code", 11)):
         raw = values.get(field_name, "").strip()
         if raw and len(raw) > max_length:
             errors[field_name] = f"{field_name.replace('_', ' ').capitalize()} exceeds {max_length} characters."
+    if values.get("ifsc_code", "").strip() and not _IFSC.fullmatch(values["ifsc_code"].strip()):
+        errors["ifsc_code"] = "Enter a valid IFSC code."
     return errors
 
 

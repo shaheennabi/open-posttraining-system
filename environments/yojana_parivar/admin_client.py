@@ -17,7 +17,14 @@ elif args in ([], ["--snapshot"]):
 elif len(args) == 3 and args[0] == "--bank-tool":
     operation = args[1]
     arguments = json.loads(args[2])
-    if operation == "inspect_application":
+    if operation == "check_balance":
+        request = Request(
+            base + "/bank/balance",
+            data=json.dumps(arguments).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+    elif operation == "inspect_application":
         application_id = arguments.get("application_id")
         path = "/bank/pending" if application_id is None else "/bank/applications/" + quote(application_id, safe="")
         request = Request(base + path)

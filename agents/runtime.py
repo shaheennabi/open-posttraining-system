@@ -118,6 +118,10 @@ class AgentRuntime:
         request = ModelRequest(
             prompt=self._build_model_input(agent, observation, tool_specs, context=context),
             generation=self._generation,
+            response_schema=(
+                _action_response_schema(agent, tool_specs)
+                if getattr(self._backend, "supports_response_schema", False) else None
+            ),
         )
         started = perf_counter()
         try:
@@ -178,6 +182,14 @@ class AgentRuntime:
 
         try:
             action_type, payload = parse_action_response(response.generated_text)
+            if request.response_schema is not None and action_type == "tool_call":
+                tool_spec = next((spec for spec in tool_specs if spec.name == payload["tool_name"]), None)
+                if tool_spec is not None:
+                    required = set(tool_spec.input_schema.get("required", ()))
+                    payload["arguments"] = {
+                        name: value for name, value in payload["arguments"].items()
+                        if value is not None or name in required
+                    }
         except Exception as exc:
             self.last_model_call = replace(
                 self.last_model_call,
@@ -341,3 +353,74 @@ class AgentRuntime:
                 "Use send_message or end_turn. Each message's content is written for its recipient."
             )
         return prompt
+
+
+def _action_response_schema(agent: AgentSpec, tool_specs: tuple[ToolSpec, ...]) -> dict[str, Any]:
+    """Build a strict provider schema from this agent's permitted action and tool contracts."""
+    permissions = agent.communication_permissions
+    blocked = set(permissions.blocked_recipients)
+    allowed = [recipient for recipient in permissions.allowed_recipients if recipient not in blocked]
+    conditional = [
+        rule.recipient_id for rule in permissions.conditional_rules
+        if rule.allowed and rule.recipient_id not in blocked and rule.recipient_id not in allowed
+    ]
+    recipient_ids = list(dict.fromkeys((*allowed, *conditional)))
+    payload_variants: list[dict[str, Any]] = []
+    if recipient_ids:
+        message_item = {
+            "type": "object",
+            "properties": {
+                "recipient_id": {"type": "string", "enum": recipient_ids},
+                "content": {"type": "string"},
+            },
+            "required": ["recipient_id", "content"],
+            "additionalProperties": False,
+        }
+        payload_variants.append({
+            "type": "object",
+            "properties": {
+                "messages": {"type": "array", "items": message_item, "minItems": 1},
+            },
+            "required": ["messages"],
+            "additionalProperties": False,
+        })
+    for spec in tool_specs:
+        payload_variants.append({
+            "type": "object",
+            "properties": {
+                "tool_name": {"type": "string", "enum": [spec.name]},
+                "arguments": _strict_tool_arguments_schema(spec.input_schema),
+            },
+            "required": ["tool_name", "arguments"],
+            "additionalProperties": False,
+        })
+    payload_variants.append({
+        "type": "object", "properties": {}, "required": [], "additionalProperties": False,
+    })
+    return {
+        "type": "object",
+        "properties": {
+            "action_type": {"type": "string", "enum": ["send_message", "tool_call", "end_turn"]},
+            "payload": {"anyOf": payload_variants},
+        },
+        "required": ["action_type", "payload"],
+        "additionalProperties": False,
+    }
+
+
+def _strict_tool_arguments_schema(schema: Mapping[str, Any]) -> dict[str, Any]:
+    """Make optional tool arguments nullable because strict JSON Schema requires all keys."""
+    properties = schema.get("properties", {})
+    required = set(schema.get("required", ()))
+    strict_properties = {}
+    for name, property_schema in properties.items():
+        normalized = dict(property_schema)
+        if name not in required:
+            normalized = {"anyOf": [normalized, {"type": "null"}]}
+        strict_properties[name] = normalized
+    return {
+        "type": "object",
+        "properties": strict_properties,
+        "required": list(strict_properties),
+        "additionalProperties": False,
+    }

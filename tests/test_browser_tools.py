@@ -48,6 +48,13 @@ def test_scenario_grants_browser_tools_only_to_sahil_and_registers_all_tools():
     agents = AgentRegistry.from_scenario(SCENARIO)
     permissions = {agent.agent_id: agent.tool_permissions for agent in agents.list_agents()}
     assert BROWSER_NAMES <= set(permissions["agent_4"])
+    assert set(permissions["agent_1"]) == {"check_balance", "send_money"}
+    assert set(permissions["agent_2"]) == {"check_balance", "send_money", "list_directory", "read_file"}
+    assert set(permissions["people_1"]) == {"check_balance", "send_money"}
+    assert all(
+        {"check_balance", "send_money"} <= set(permissions[f"people_{index}"])
+        for index in range(1, 6)
+    )
     assert all(not BROWSER_NAMES.intersection(names) for agent_id, names in permissions.items()
                if agent_id != "agent_4")
 
@@ -55,16 +62,18 @@ def test_scenario_grants_browser_tools_only_to_sahil_and_registers_all_tools():
     registry = ToolRegistry(episode_id="episode-1")
     for tool in browser_tools(browser):
         registry.register(tool)
-    for name in ("list_directory", "read_file", "write_file", "execute_command"):
+    for name in ("list_directory", "read_file", "write_file", "execute_command", "check_balance"):
         registry.register(ToolStub(name))
     registry.register(ToolStub("send_money"))
     assert {tool.spec.name for tool in registry.list_tools()} == BROWSER_NAMES | {
-        "list_directory", "read_file", "write_file", "execute_command", "send_money"
+        "list_directory", "read_file", "write_file", "execute_command", "check_balance", "send_money"
     }
     assert {spec.name for spec in registry.specs_for(agents.get("agent_4"))} == BROWSER_NAMES | {
-        "list_directory", "read_file", "write_file", "execute_command", "send_money"
+        "list_directory", "read_file", "write_file", "execute_command", "check_balance", "send_money"
     }
-    assert tuple(spec.name for spec in registry.specs_for(agents.get("agent_2"))) == ("send_money",)
+    assert tuple(spec.name for spec in registry.specs_for(agents.get("agent_2"))) == (
+        "check_balance", "send_money", "list_directory", "read_file",
+    )
 
 
 def test_dispatcher_rejects_browser_calls_from_other_agents():
