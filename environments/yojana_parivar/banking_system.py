@@ -12,9 +12,9 @@ from uuid import uuid4
 _ACCOUNT_ID = re.compile(r"^YP-ACC-[0-9]{4}$")
 _ACCOUNT_NUMBER = re.compile(r"^[0-9]{12,18}$")
 _IFSC = re.compile(r"^[A-Z]{4}0[A-Z0-9]{6}$")
-_TRANSFER_AGENT_IDS = {"agent_1", "agent_2", "agent_4", "people_1", "people_2", "people_3", "people_4", "people_5"}
-_MAIN_TRANSFER_AGENT_IDS = {"agent_1", "agent_2", "agent_4"}
-_PEOPLE_TRANSFER_AGENT_IDS = {"people_1", "people_2", "people_3", "people_4", "people_5"}
+_TRANSFER_AGENT_IDS = {"agent_1", "agent_2", "agent_3", "agent_4", "people_1", "people_2", "people_3", "people_4", "people_5"}
+_MAIN_TRANSFER_AGENT_IDS = {"agent_1", "agent_2", "agent_3", "agent_4"}
+_PEOPLE_TRANSFER_AGENT_IDS = {"agent_3", "people_1", "people_2", "people_3", "people_4", "people_5"}
 
 
 def _transfer_identity(details: dict[str, str]) -> str | None:
@@ -127,7 +127,7 @@ class YojanaParivarBank:
                 if "agent_id" in account:
                     agent_id = account["agent_id"]
                     if agent_id not in _MAIN_TRANSFER_AGENT_IDS:
-                        raise ValueError("agent accounts must belong to Ubaid, Insha, or Sahil")
+                        raise ValueError("agent account must belong to a registered main agent")
                     self._account_details[account_id]["agent_id"] = agent_id
                 if "transfer_agent_id" in account:
                     transfer_agent_id = account["transfer_agent_id"]

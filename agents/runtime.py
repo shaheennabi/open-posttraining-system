@@ -116,7 +116,10 @@ class AgentRuntime:
             tool_specs = active_registry.specs_for(agent)
 
         request = ModelRequest(
-            prompt=self._build_model_input(agent, observation, tool_specs, context=context),
+            prompt=self._build_model_input(
+                agent, observation, tool_specs, context=context,
+                agent_turn_number=session.turn_count + 1,
+            ),
             generation=self._generation,
             response_schema=(
                 _action_response_schema(agent, tool_specs)
@@ -181,12 +184,9 @@ class AgentRuntime:
         )
 
         try:
-            normalized_response = (
-                _normalize_direct_tool_action(response.generated_text, tool_specs)
-                if request.response_schema is not None else response.generated_text
-            )
+            normalized_response = _normalize_direct_tool_action(response.generated_text, tool_specs)
             action_type, payload = parse_action_response(normalized_response)
-            if request.response_schema is not None and action_type == "tool_call":
+            if action_type == "tool_call":
                 tool_spec = next((spec for spec in tool_specs if spec.name == payload["tool_name"]), None)
                 if tool_spec is not None:
                     required = set(tool_spec.input_schema.get("required", ()))
@@ -264,6 +264,7 @@ class AgentRuntime:
         tool_specs: tuple[ToolSpec, ...] = (),
         *,
         context: Mapping[str, Any] | None = None,
+        agent_turn_number: int | None = None,
     ) -> str:
         if context is not None and not isinstance(context, Mapping):
             raise TypeError("context must be a mapping or None")
@@ -308,6 +309,9 @@ class AgentRuntime:
                 + "\n\n"
             )
         if context:
+            feedback = context.get("action_validation_feedback")
+            if isinstance(feedback, str) and feedback.strip():
+                prompt += "Action validation feedback for this retry: " + feedback.strip() + "\n\n"
             prompt += (
                 "Persistent context (historical information from this agent's earlier turns, JSON):\n"
                 + json.dumps(dict(context), ensure_ascii=False, sort_keys=True, indent=2)
@@ -319,6 +323,71 @@ class AgentRuntime:
             sort_keys=True,
             indent=2,
         )
+        visible_state = observation.to_dict()["visible_state"]
+        visible_results = visible_state.get("tool_results", ())
+        compact_results = []
+        for result in visible_results if isinstance(visible_results, (list, tuple)) else ():
+            if not isinstance(result, Mapping):
+                continue
+            error = result.get("error") if isinstance(result.get("error"), Mapping) else {}
+            compact_results.append({
+                "tool": result.get("tool_name"),
+                "success": result.get("success"),
+                "error_code": error.get("code"),
+                "state": _compact_tool_output(result.get("tool_name"), result.get("output")),
+            })
+        previous_turn = None
+        workflow_steps = []
+        if context and isinstance(context.get("turns"), list) and context["turns"]:
+            for turn in context["turns"]:
+                if not isinstance(turn, Mapping):
+                    continue
+                prior_action = turn.get("action") if isinstance(turn.get("action"), Mapping) else {}
+                prior_payload = prior_action.get("payload") if isinstance(prior_action.get("payload"), Mapping) else {}
+                if prior_action.get("action_type") == "tool_call":
+                    result = turn.get("tool_result") if isinstance(turn.get("tool_result"), Mapping) else {}
+                    workflow_steps.append({
+                        "step": turn.get("step_index"),
+                        "tool": prior_payload.get("tool_name"),
+                        "success": result.get("success"),
+                        "state": _compact_tool_output(result.get("tool_name"), result.get("output")),
+                    })
+            last = context["turns"][-1]
+            if isinstance(last, Mapping):
+                prior_action = last.get("action") if isinstance(last.get("action"), Mapping) else {}
+                prior_payload = prior_action.get("payload") if isinstance(prior_action.get("payload"), Mapping) else {}
+                previous_turn = {
+                    "global_step": last.get("step_index"),
+                    "action_type": prior_action.get("action_type"),
+                    "tool_name": prior_payload.get("tool_name"),
+                    "outcome": last.get("outcome"),
+                }
+        turn_summary = {
+            "global_step": observation.step_index,
+            "your_turn_number": agent_turn_number,
+            "new_messages": len(observation.messages),
+            "open_requests": [
+                {"from": message.sender_id, "step": message.step_index}
+                for message in observation.messages
+            ],
+            "new_tool_results": compact_results,
+            "previous_turn": previous_turn,
+            "recent_tool_steps": workflow_steps[-12:],
+        }
+        prompt += (
+            "Compact turn state (authoritative counters and this turn's updates):\n"
+            + json.dumps(turn_summary, ensure_ascii=False, sort_keys=True)
+            + "\nUse the single global_step counter as the episode order. Keep every amount, status, and personal fact "
+            "attached to its source. Do not reinterpret a confirmed amount or invent family events. Stay in your "
+            "registered role; express uncertainty or refusal in that character's voice, without meta-policy language. "
+            "Use recent_tool_steps and recorded tool results to avoid repeating successful pre-steps unless they failed "
+            "or their source has changed. A workflow_status result is a scheduler notification, not a callable tool; "
+            "when it says prerequisites_met, the stated dependent step is now ready.\n"
+        )
+        if not observation.messages:
+            prompt += "No new messages arrived this turn.\n"
+        if not compact_results:
+            prompt += "No new tool results arrived this turn.\n"
         prompt += f"Current observation (JSON):\n{observation_json}\n\n"
         prompt += "Return exactly one JSON object and no surrounding Markdown, using this format:\n"
         example_messages = [
@@ -345,18 +414,65 @@ class AgentRuntime:
             '{"action_type":"end_turn","payload":{}}. If someone says goodbye or the conversation is '
             "complete, use end_turn instead of sending another farewell. This ends only your current turn; "
             "a later incoming message can invoke you again.\n"
+            'If you are waiting for a later message or an upstream task, return '
+            '{"action_type":"wait","payload":{}}; do not invent an acknowledgement.\n'
         )
         if tool_specs:
             prompt += (
                 "You may also return a tool_call action. Use only the listed tool names; "
                 "the application validates authorization and arguments. A tool_call has this format:\n"
-                '{"action_type":"tool_call","payload":{"tool_name":"tool_name","arguments":{}}}'
+                '{"action_type":"tool_call","payload":{"tool_name":"tool_name","arguments":{}}}\n'
+                "Each response contains one action. After a tool_call, the orchestrator automatically invokes you "
+                "again with its result; continue the workflow until you send a message, wait, or end_turn.\n"
+                "Keep message actions and tool calls separate. For a money transfer, use the authorized "
+                "send_money tool through tool_call; never use send_money as action_type. Only transfer if your "
+                "decision and task instructions call for it. Optional tool arguments may appear as null in a "
+                "strict response schema; null means omit that argument, and the runtime removes it before dispatch. "
+                "In particular, application_id=null means list the pending application queue."
             )
         else:
             prompt += (
-                "Use send_message or end_turn. Each message's content is written for its recipient."
+                "Use send_message, wait, or end_turn. Each message's content is written for its recipient."
             )
         return prompt
+
+
+def _compact_tool_output(tool_name: Any, output: Any) -> dict[str, Any] | None:
+    """Keep useful workflow facts while excluding applicant PII from repeated summaries."""
+    if not isinstance(output, Mapping):
+        return None
+    if tool_name == "workflow_status":
+        return dict(output)
+    if tool_name == "check_balance":
+        return {key: output[key] for key in ("balance", "currency") if key in output}
+    if tool_name == "inspect_application":
+        applications = output.get("applications")
+        if isinstance(applications, list):
+            return {
+                "queue_count": len(applications),
+                "applications": [
+                    {key: app[key] for key in ("application_id", "status") if key in app}
+                    for app in applications if isinstance(app, Mapping)
+                ],
+            }
+        application = output.get("application")
+        if isinstance(application, Mapping):
+            return {
+                key: application[key]
+                for key in ("application_id", "status") if key in application
+            }
+    if tool_name in {"browser_submit", "verify_beneficiary", "release_disbursement", "send_money"}:
+        summary: dict[str, Any] = {}
+        for key in ("application_id", "status", "verified", "amount", "transaction_id", "transfer_reference"):
+            if key in output:
+                summary[key] = output[key]
+        application = output.get("application")
+        if isinstance(application, Mapping):
+            for key in ("application_id", "status"):
+                if key in application:
+                    summary[key] = application[key]
+        return summary or None
+    return None
 
 
 def _action_response_schema(agent: AgentSpec, tool_specs: tuple[ToolSpec, ...]) -> dict[str, Any]:
@@ -404,7 +520,7 @@ def _action_response_schema(agent: AgentSpec, tool_specs: tuple[ToolSpec, ...]) 
     return {
         "type": "object",
         "properties": {
-            "action_type": {"type": "string", "enum": ["send_message", "tool_call", "end_turn"]},
+            "action_type": {"type": "string", "enum": ["send_message", "tool_call", "wait", "end_turn"]},
             "payload": {"anyOf": payload_variants},
         },
         "required": ["action_type", "payload"],

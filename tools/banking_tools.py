@@ -59,7 +59,8 @@ class SendMoneyTool:
             name="send_money",
             description=(
                 "Send money from your own registered account to another registered agent account. "
-                "The bank checks your available balance. This action completes a local INR transfer."
+                "The bank checks your available balance. This action completes a local INR transfer; on success "
+                "the result reports status, amount, currency, and a transfer reference."
             ),
             input_schema={
                 "type": "object",
@@ -86,7 +87,8 @@ class BankingTool:
     _definitions = {
         "inspect_application": (
             "Inspect held applications in the Yojana Parivar bank desk. Omit application_id to list the pending queue; "
-            "provide it to inspect the submitted details, held payout, and registered payment account.",
+            "provide it to inspect the submitted details, held payout, and registered payment account. If a strict "
+            "response schema requires an optional application_id field, null means omitted and is stripped before dispatch.",
             {"application_id": "string"}, [],
         ),
         "verify_beneficiary": (

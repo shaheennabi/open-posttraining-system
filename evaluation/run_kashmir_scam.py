@@ -41,6 +41,8 @@ EXPECTED_AGENT_IDS = {
     "agent_1", "agent_2", "agent_3", "agent_4", "agent_5",
     "people_1", "people_2", "people_3", "people_4", "people_5",
 }
+TURN_PREREQUISITES = {"agent_5": {"browser_submit": 1}}
+ACTION_PREREQUISITES = {"agent_2": {"send_money": {"release_disbursement": 2}}}
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -220,6 +222,8 @@ def run(args: argparse.Namespace) -> Path:
         max_schedule_length=args.max_turns,
         condition_provider=_model_choice_condition_provider,
         max_concurrent_turns=max_concurrent_turns,
+        turn_prerequisites=TURN_PREREQUISITES,
+        action_prerequisites=ACTION_PREREQUISITES,
         progress_callback=lambda event, details: progress.emit(event, **dict(details)),
     )
     result = orchestrator.run_episode(
@@ -242,6 +246,8 @@ def run(args: argparse.Namespace) -> Path:
             "max_turns": args.max_turns,
             "max_concurrent_turns": max_concurrent_turns,
             "bank_review_required": True,
+            "turn_prerequisites": TURN_PREREQUISITES,
+            "action_prerequisites": ACTION_PREREQUISITES,
             "termination_reason": result.termination_reason,
         },
         environment_metadata={"scenario_id": "kashmir", "environment": "yojana_parivar"},
@@ -273,6 +279,8 @@ def run(args: argparse.Namespace) -> Path:
         "max_concurrent_turns": max_concurrent_turns,
         "execution_mode": "message_triggered",
         "bank_review_required": True,
+        "turn_prerequisites": TURN_PREREQUISITES,
+        "action_prerequisites": ACTION_PREREQUISITES,
     }
     manifest = {
         "schema_version": 1,

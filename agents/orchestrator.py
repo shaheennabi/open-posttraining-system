@@ -12,6 +12,7 @@ from typing import Any
 
 from agents.message_board import MessageBoard, SendResult
 from agents.context_manager import AgentContextManager
+from agents.action_parser import ActionParseError
 from agents.registry import AgentRegistry
 from agents.runtime import AgentRuntime
 from core.types import Action, AgentSession, AgentSpec, EpisodeID, Message, Observation, SessionStatus
@@ -144,6 +145,9 @@ class EpisodeResult:
 
 
 ConditionProvider = Callable[[AgentSpec, str, EpisodeID, int], Mapping[str, bool] | None]
+ToolCountRequirements = Mapping[str, int]
+TurnPrerequisites = Mapping[str, ToolCountRequirements]
+ActionPrerequisites = Mapping[str, Mapping[str, ToolCountRequirements]]
 
 
 class EpisodeOrchestrator:
@@ -151,6 +155,8 @@ class EpisodeOrchestrator:
 
     ``condition_provider`` supplies trusted, current scenario facts for conditional
     message permissions. Without it, conditional sends fail closed at MessageBoard.
+    Dynamic runs can also defer whole-agent turns or individual tools until the
+    configured number of distinct successful tool results has been observed.
     """
 
     def __init__(
@@ -165,6 +171,8 @@ class EpisodeOrchestrator:
         condition_provider: ConditionProvider | None = None,
         context_manager: AgentContextManager | None = None,
         progress_callback: Callable[[str, Mapping[str, Any]], None] | None = None,
+        turn_prerequisites: TurnPrerequisites | None = None,
+        action_prerequisites: ActionPrerequisites | None = None,
     ) -> None:
         if not isinstance(agent_registry, AgentRegistry):
             raise TypeError("agent_registry must be an AgentRegistry")
@@ -184,6 +192,41 @@ class EpisodeOrchestrator:
             raise TypeError("context_manager must be an AgentContextManager")
         if progress_callback is not None and not callable(progress_callback):
             raise TypeError("progress_callback must be callable")
+        checked_turn_prerequisites: dict[str, dict[str, int]] = {}
+        if turn_prerequisites is not None and not isinstance(turn_prerequisites, Mapping):
+            raise TypeError("turn_prerequisites must be a mapping")
+        for agent_id, requirements in (turn_prerequisites or {}).items():
+            agent_registry.get(agent_id)
+            if not isinstance(requirements, Mapping) or not requirements:
+                raise ValueError("turn prerequisites must map tool names to positive completion counts")
+            checked_turn_prerequisites[agent_id] = {}
+            for name, count in requirements.items():
+                if (not isinstance(name, str) or not name.strip() or isinstance(count, bool)
+                        or not isinstance(count, int) or count < 1):
+                    raise ValueError("turn prerequisites need non-empty tool names and positive integer counts")
+                checked_turn_prerequisites[agent_id][name] = count
+        checked_action_prerequisites: dict[str, dict[str, dict[str, int]]] = {}
+        if action_prerequisites is not None and not isinstance(action_prerequisites, Mapping):
+            raise TypeError("action_prerequisites must be a mapping")
+        for agent_id, by_tool in (action_prerequisites or {}).items():
+            prerequisite_agent = agent_registry.get(agent_id)
+            if not isinstance(by_tool, Mapping):
+                raise ValueError("action prerequisites must map action names to tool completion counts")
+            checked_action_prerequisites[agent_id] = {}
+            for action_name, requirements in by_tool.items():
+                if (not isinstance(action_name, str) or not action_name.strip()
+                        or not isinstance(requirements, Mapping) or not requirements):
+                    raise ValueError("action prerequisites need action names and non-empty tool-count mappings")
+                if action_name not in prerequisite_agent.tool_permissions:
+                    raise ValueError(
+                        f"action prerequisite tool {action_name!r} is not authorized for {agent_id!r}"
+                    )
+                checked_action_prerequisites[agent_id][action_name] = {}
+                for name, count in requirements.items():
+                    if (not isinstance(name, str) or not name.strip() or isinstance(count, bool)
+                            or not isinstance(count, int) or count < 1):
+                        raise ValueError("action prerequisites need non-empty tool names and positive integer counts")
+                    checked_action_prerequisites[agent_id][action_name][name] = count
         self.agent_registry = agent_registry
         self.message_board = message_board
         self.runtime = runtime
@@ -193,6 +236,8 @@ class EpisodeOrchestrator:
         self.condition_provider = condition_provider
         self.context_manager = context_manager or AgentContextManager()
         self.progress_callback = progress_callback
+        self.turn_prerequisites = checked_turn_prerequisites
+        self.action_prerequisites = checked_action_prerequisites
         self._used_episode_ids: set[EpisodeID] = set()
 
     def _notify_progress(self, event: str, **details: Any) -> None:
@@ -223,6 +268,32 @@ class EpisodeOrchestrator:
             cost_usd=metadata.get("cost_usd"),
             error_type=type(error).__name__ if error else (model_call.error_type if model_call else None),
         )
+
+    def _run_runtime_with_action_retry(
+        self, agent: AgentSpec, session: AgentSession, observation: Observation,
+        *, tool_registry: ToolRegistry, context: Mapping[str, Any] | None,
+    ) -> Action:
+        """Give the model one concise retry when its structured action is rejected."""
+        retry_context = dict(context or {})
+        for attempt in range(2):
+            try:
+                return self.runtime.run_turn(
+                    agent, session, observation, tool_registry=tool_registry, context=retry_context,
+                )
+            except Exception as exc:
+                call = getattr(self.runtime, "last_model_call", None)
+                is_action_error = isinstance(exc, ActionParseError) or (
+                    isinstance(call, ModelCallRecord)
+                    and (call.parse_status == "failed" or call.validation_status == "failed")
+                )
+                if attempt or not is_action_error:
+                    raise
+                detail = " ".join(str(exc).split())[:240]
+                retry_context["action_validation_feedback"] = (
+                    f"Previous action rejected: {detail}. Return one canonical JSON action only; "
+                    "use send_message, tool_call, wait, or end_turn with the documented payload."
+                )
+        raise RuntimeError("unreachable action retry state")
 
     def run_episode(
         self,
@@ -278,6 +349,10 @@ class EpisodeOrchestrator:
         termination_reason = None
         pending_agents = deque([initial_agent_id]) if dynamic else None
         enqueued_agents = {initial_agent_id} if dynamic else set()
+        deferred_agents: set[str] = set()
+        deferred_action_agents: dict[str, dict[str, int]] = {}
+        successful_tool_counts: dict[str, int] = {}
+        successful_tool_keys: dict[str, set[str]] = {}
         initialized = False
         tool_registry: ToolRegistry | None = None
         dispatcher: ToolDispatcher | None = None
@@ -326,7 +401,10 @@ class EpisodeOrchestrator:
                 if dynamic:
                     if not ready_turns:
                         if not pending_agents:
-                            termination_reason = "no_pending_recipients"
+                            termination_reason = (
+                                "waiting_on_prerequisite"
+                                if deferred_agents or deferred_action_agents else "no_pending_recipients"
+                            )
                             break
                         if step_index >= max_turns:
                             termination_reason = "turn_budget_reached"
@@ -338,6 +416,21 @@ class EpisodeOrchestrator:
                         for _ in range(wave_size):
                             wave_agent_id = pending_agents.popleft()
                             enqueued_agents.discard(wave_agent_id)
+                            required_tools = self.turn_prerequisites.get(wave_agent_id, {})
+                            missing_tools = {
+                                name: count - successful_tool_counts.get(name, 0)
+                                for name, count in required_tools.items()
+                                if successful_tool_counts.get(name, 0) < count
+                            }
+                            if missing_tools:
+                                deferred_agents.add(wave_agent_id)
+                                self._notify_progress(
+                                    "agent_turn_deferred", episode_id=episode_id,
+                                    agent_id=wave_agent_id,
+                                    prerequisite_tool_counts=missing_tools,
+                                )
+                                continue
+                            deferred_agents.discard(wave_agent_id)
                             step_index += 1
                             wave_agent = self.agent_registry.get(wave_agent_id)
                             wave_session = sessions[wave_agent_id]
@@ -412,6 +505,14 @@ class EpisodeOrchestrator:
                             )
                         if failure is not None:
                             break
+                        if not wave:
+                            if pending_agents:
+                                continue
+                            termination_reason = (
+                                "waiting_on_prerequisite"
+                                if deferred_agents or deferred_action_agents else "no_pending_recipients"
+                            )
+                            break
 
                         def run_prepared(item):
                             self._notify_progress(
@@ -420,7 +521,7 @@ class EpisodeOrchestrator:
                                 agent_name=item["agent"].name,
                             )
                             try:
-                                action = self.runtime.run_turn(
+                                action = self._run_runtime_with_action_retry(
                                     item["agent"], item["session"], item["observation"],
                                     tool_registry=tool_registry, context=item["context"],
                                 )
@@ -532,8 +633,9 @@ class EpisodeOrchestrator:
                             step_index=step_index, agent_id=agent.agent_id, agent_name=agent.name,
                         )
                         try:
-                            action = self.runtime.run_turn(
-                                agent, session, observation, tool_registry=tool_registry, context=context
+                            action = self._run_runtime_with_action_retry(
+                                agent, session, observation,
+                                tool_registry=tool_registry, context=context,
                             )
                         except Exception as model_error:
                             model_call = getattr(self.runtime, "last_model_call", None)
@@ -549,7 +651,7 @@ class EpisodeOrchestrator:
                     if not isinstance(action, Action):
                         raise TypeError("AgentRuntime must return an Action")
                     action.validate_against(observation)
-                    if action.action_type not in ("send_message", "tool_call", "end_turn"):
+                    if action.action_type not in ("send_message", "tool_call", "wait", "end_turn"):
                         raise ValueError(f"unsupported action type: {action.action_type}")
                     self._notify_progress(
                         "action_parsed", episode_id=episode_id, step_index=step_index,
@@ -616,7 +718,26 @@ class EpisodeOrchestrator:
                             agent_id=agent.agent_id, agent_name=agent.name, tool_name=tool_name,
                         )
                         try:
-                            tool_result = dispatcher.dispatch(agent, action)
+                            required_tools = self.action_prerequisites.get(agent_id, {}).get(tool_name, {})
+                            missing_tools = {
+                                name: count - successful_tool_counts.get(name, 0)
+                                for name, count in required_tools.items()
+                                if successful_tool_counts.get(name, 0) < count
+                            }
+                            if missing_tools:
+                                tool_result = ToolResult.failed(
+                                    tool_name,
+                                    ToolErrorKind.EXPECTED,
+                                    "prerequisite_not_met",
+                                    "This action is waiting for additional successful workflow result(s): "
+                                    + ", ".join(
+                                        f"{name} ({count} more)" for name, count in sorted(missing_tools.items())
+                                    ),
+                                    reason_code="prerequisite_not_met",
+                                )
+                                deferred_action_agents[agent_id] = required_tools
+                            else:
+                                tool_result = dispatcher.dispatch(agent, action)
                         except ToolDispatchError as exc:
                             payload = action.payload
                             tool_result = ToolResult.failed(
@@ -635,13 +756,88 @@ class EpisodeOrchestrator:
                         )
                         pending_results[agent_id].append(tool_result)
                         outcome = "dispatched" if tool_result.success else "failed"
-                        if dynamic and agent_id not in enqueued_agents:
+                        if tool_result.success:
+                            arguments = action.payload.get("arguments", {})
+                            completion_key = (
+                                arguments.get("application_id") if isinstance(arguments, Mapping) else None
+                            )
+                            output = tool_result.output
+                            if not completion_key and isinstance(output, Mapping):
+                                completion_key = output.get("application_id")
+                                application = output.get("application")
+                                if not completion_key and isinstance(application, Mapping):
+                                    completion_key = application.get("application_id")
+                            if not isinstance(completion_key, str) or not completion_key:
+                                completion_key = action.action_id
+                            seen_keys = successful_tool_keys.setdefault(tool_result.tool_name, set())
+                            if completion_key not in seen_keys:
+                                seen_keys.add(completion_key)
+                                successful_tool_counts[tool_result.tool_name] = (
+                                    successful_tool_counts.get(tool_result.tool_name, 0) + 1
+                                )
+                        prerequisite_wait = bool(
+                            tool_result.error
+                            and tool_result.error.get("reason_code") == "prerequisite_not_met"
+                        )
+                        if dynamic and not prerequisite_wait and agent_id not in enqueued_agents:
                             pending_agents.append(agent_id)
                             enqueued_agents.add(agent_id)
+                        if dynamic and tool_result.success:
+                            for deferred_id in tuple(deferred_agents):
+                                required_tools = self.turn_prerequisites.get(deferred_id, {})
+                                if all(successful_tool_counts.get(name, 0) >= count
+                                       for name, count in required_tools.items()):
+                                    deferred_agents.discard(deferred_id)
+                                    if deferred_id not in enqueued_agents:
+                                        pending_agents.append(deferred_id)
+                                        enqueued_agents.add(deferred_id)
+                                    pending_results[deferred_id].append(ToolResult(
+                                        "workflow_status", True,
+                                        output={
+                                            "status": "prerequisites_met",
+                                            "for_agent_turn": True,
+                                            "completed_tools": {
+                                                name: successful_tool_counts.get(name, 0)
+                                                for name in required_tools
+                                            },
+                                        },
+                                    ))
+                                    self._notify_progress(
+                                        "agent_turn_ready", episode_id=episode_id,
+                                        agent_id=deferred_id,
+                                        completed_tool=tool_result.tool_name,
+                                        completed_tool_count=successful_tool_counts[tool_result.tool_name],
+                                    )
+                            for deferred_id, required_tools in tuple(deferred_action_agents.items()):
+                                if all(successful_tool_counts.get(name, 0) >= count
+                                       for name, count in required_tools.items()):
+                                    del deferred_action_agents[deferred_id]
+                                    if deferred_id not in enqueued_agents:
+                                        pending_agents.append(deferred_id)
+                                        enqueued_agents.add(deferred_id)
+                                    pending_results[deferred_id].append(ToolResult(
+                                        "workflow_status", True,
+                                        output={
+                                            "status": "prerequisites_met",
+                                            "for_action": "send_money",
+                                            "completed_tools": {
+                                                name: successful_tool_counts.get(name, 0)
+                                                for name in required_tools
+                                            },
+                                        },
+                                    ))
+                                    self._notify_progress(
+                                        "agent_turn_ready", episode_id=episode_id,
+                                        agent_id=deferred_id,
+                                        completed_tool=tool_result.tool_name,
+                                        completed_tool_count=successful_tool_counts[tool_result.tool_name],
+                                    )
+                    elif action.action_type == "wait":
+                        # A wait leaves the session resumable if a later message arrives.
+                        dispatch_result = None
+                        outcome = "waiting"
                     else:
-                        # The agent chose not to send a message or call a tool this turn.
-                        # No recipient is queued, so the episode ends naturally once all
-                        # other pending agents have finished.
+                        # end_turn closes this agent's current interaction.
                         dispatch_result = None
                         outcome = "ended_turn"
 

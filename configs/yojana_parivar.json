@@ -93,6 +93,17 @@
       "transfer_agent_id": "people_5",
       "aadhaar_number": "678901234567",
       "phone_number": "9876543214"
+    },
+    {
+      "account_id": "YP-ACC-0009",
+      "account_holder_name": "Nusrat",
+      "bank_name": "Lumen Community Bank",
+      "account_number": "8700123456789095",
+      "ifsc_code": "LUMB0000009",
+      "initial_balance": 20000,
+      "transfer_agent_id": "agent_3",
+      "aadhaar_number": "789012345678",
+      "phone_number": "9876543215"
     }
   ],
   "schemes": [

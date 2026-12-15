@@ -41,7 +41,7 @@ class SandboxTool:
             {"path": "string", "content": "string"}, ["path", "content"],
         ),
         "execute_command": (
-            "Execute a command inside the isolated workspace sandbox.",
+            "Execute a command inside the isolated workspace sandbox. working_directory is optional; when omitted, the sandbox default directory is used.",
             {"command": "string", "working_directory": "string"}, ["command"],
         ),
     }

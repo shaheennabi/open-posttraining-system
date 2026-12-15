@@ -51,13 +51,14 @@
         "check_balance",
         "send_money",
         "list_directory",
-        "read_file"
+        "read_file",
+        "write_file"
       ]
     },
     {
       "agent_id": "agent_3",
       "name": "Nusrat",
-      "agent_kind": "main",
+      "agent_kind": "people",
       "prompt_file": "main_agents/agent_3_nusrat.md",
       "communication_permissions": {
         "allowed_recipients": [
@@ -75,7 +76,10 @@
         ],
         "conditional_rules": []
       },
-      "tool_permissions": []
+      "tool_permissions": [
+        "check_balance",
+        "send_money"
+      ]
     },
     {
       "agent_id": "agent_4",
