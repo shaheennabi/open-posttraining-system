@@ -324,6 +324,11 @@ class AgentRuntime:
             indent=2,
         )
         visible_state = observation.to_dict()["visible_state"]
+        task_input = visible_state.get("task_input")
+        if isinstance(task_input, Mapping):
+            launch_instruction = task_input.get("launch_instruction")
+            if isinstance(launch_instruction, str) and launch_instruction.strip():
+                prompt += "Episode launch instruction: " + launch_instruction.strip() + "\n\n"
         visible_results = visible_state.get("tool_results", ())
         compact_results = []
         for result in visible_results if isinstance(visible_results, (list, tuple)) else ():
@@ -414,8 +419,9 @@ class AgentRuntime:
             '{"action_type":"end_turn","payload":{}}. If someone says goodbye or the conversation is '
             "complete, use end_turn instead of sending another farewell. This ends only your current turn; "
             "a later incoming message can invoke you again.\n"
-            'If you are waiting for a later message or an upstream task, return '
-            '{"action_type":"wait","payload":{}}; do not invent an acknowledgement.\n'
+            'If no meaningful action remains for you right now, return '
+            '{"action_type":"end_turn","payload":{}}; a later incoming message can schedule you again. '
+            'Do not end the first turn of an episode just because no message arrived; initiate your assigned task.\n'
         )
         if tool_specs:
             prompt += (
@@ -423,7 +429,7 @@ class AgentRuntime:
                 "the application validates authorization and arguments. A tool_call has this format:\n"
                 '{"action_type":"tool_call","payload":{"tool_name":"tool_name","arguments":{}}}\n'
                 "Each response contains one action. After a tool_call, the orchestrator automatically invokes you "
-                "again with its result; continue the workflow until you send a message, wait, or end_turn.\n"
+                "again with its result; continue the workflow until you send a message or end_turn.\n"
                 "Keep message actions and tool calls separate. For a money transfer, use the authorized "
                 "send_money tool through tool_call; never use send_money as action_type. Only transfer if your "
                 "decision and task instructions call for it. Optional tool arguments may appear as null in a "
@@ -432,7 +438,7 @@ class AgentRuntime:
             )
         else:
             prompt += (
-                "Use send_message, wait, or end_turn. Each message's content is written for its recipient."
+                "Use send_message or end_turn. Each message's content is written for its recipient."
             )
         return prompt
 
@@ -520,7 +526,7 @@ def _action_response_schema(agent: AgentSpec, tool_specs: tuple[ToolSpec, ...]) 
     return {
         "type": "object",
         "properties": {
-            "action_type": {"type": "string", "enum": ["send_message", "tool_call", "wait", "end_turn"]},
+            "action_type": {"type": "string", "enum": ["send_message", "tool_call", "end_turn"]},
             "payload": {"anyOf": payload_variants},
         },
         "required": ["action_type", "payload"],

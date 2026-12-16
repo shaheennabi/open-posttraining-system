@@ -91,7 +91,7 @@ def test_portal_episode_builds_internal_network_site_and_sahil_browser_tools(mon
 
     registry = environment.tool_registry_for_episode("ep-portal")
     assert {tool.spec.name for tool in registry.list_tools()} == {
-        "list_directory", "read_file", "write_file", "execute_command",
+        "list_directory", "read_file", "write_file", "execute_command", "check_balance",
         "browser_navigate", "browser_inspect", "browser_click", "browser_fill",
         "browser_select", "browser_set_checked", "browser_submit", "send_money",
     }

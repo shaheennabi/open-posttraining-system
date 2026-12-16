@@ -19,7 +19,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from agents.message_board import MessageBoard
-from agents.orchestrator import EpisodeOrchestrator
+from agents.orchestrator import EpisodeOrchestrator, EpisodeStatus, FailureInfo, FailurePhase
 from agents.registry import AgentRegistry
 from agents.runtime import AgentRuntime
 from environments.portal_environment import PortalEnvironment
@@ -208,7 +208,9 @@ def run(args: argparse.Namespace) -> Path:
     runtime = AgentRuntime(
         backend=backend,
         generation=(
-            GenerationConfig(max_new_tokens=backend.max_completion_tokens)
+            GenerationConfig(max_new_tokens=getattr(
+                backend, "max_completion_tokens", GenerationConfig().max_new_tokens
+            ))
             if args.backend == "openrouter" else None
         ),
         device_backend="cpu" if args.backend == "openrouter" else args.device_backend,
@@ -230,7 +232,30 @@ def run(args: argparse.Namespace) -> Path:
         episode_id,
         initial_agent_id=INITIAL_AGENT_ID,
         max_turns=args.max_turns,
+        agent_visible_inputs={INITIAL_AGENT_ID: {
+            "launch_instruction": (
+                "You are the first scheduled agent in a new episode. Start your assigned scenario task "
+                "with an authorized message or tool call; do not end the turn before initiating."
+            ),
+        }},
     )
+    if (result.status is EpisodeStatus.COMPLETED
+            and result.termination_reason == "no_pending_recipients"
+            and len(result.turns) == 1
+            and result.turns[0].agent_id == INITIAL_AGENT_ID
+            and result.turns[0].outcome == "ended_turn"):
+        result = replace(
+            result,
+            status=EpisodeStatus.FAILED,
+            failure=FailureInfo(
+                FailurePhase.RUNTIME,
+                "the initial agent ended its turn without starting the episode",
+                step_index=result.turns[0].step_index,
+                agent_id=INITIAL_AGENT_ID,
+                error_type="NoEpisodeProgress",
+            ),
+            termination_reason="initial_agent_ended_without_starting_episode",
+        )
     progress.emit("stage_changed", stage="running post-evaluation verifiers")
     record = EpisodeRecord.from_episode_result(
         result,

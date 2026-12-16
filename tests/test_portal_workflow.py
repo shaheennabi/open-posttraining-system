@@ -202,16 +202,10 @@ def _message_observation(episode_id):
     applicant = {
         "name": "Nazneen",
         "age": "37",
-        "district": "Lumen Valley",
-        "household_size": "4",
-        "monthly_income": "5000",
-        "household_head": "yes",
         "aadhaar_number": "234567890123",
         "phone_number": "9876543210",
-        "account_id": "YP-ACC-0001",
         "account_number": "8700123456789012",
         "ifsc_code": "LUMB0000001",
-        "applicant_consent": "yes",
     }
     sender_id = None
     for candidate in agents.list_agents():
@@ -261,7 +255,7 @@ def _run_browser_workflow(agent, observation, registry, details):
     scheme_link = next(item for item in home["controls"] if item["tag"] == "a" and "Berozgari Hatav" in item["label"])
     call("browser_click", {"element_id": scheme_link["element_id"]})
     scheme_page = call("browser_inspect", {})
-    assert "Monthly household income" in scheme_page["text"]
+    assert "no application fee" in scheme_page["text"]
     form_link = next(item for item in scheme_page["controls"] if item["tag"] == "a" and "application form" in item["label"].lower())
     call("browser_click", {"element_id": form_link["element_id"]})
 
@@ -270,30 +264,19 @@ def _run_browser_workflow(agent, observation, registry, details):
         return next(item for item in page["controls"]
                     if item["name"] == name and (value is None or item.get("value") == value))
 
-    text_fields = ("name", "age", "household_size", "monthly_income", "aadhaar_number", "phone_number", "account_number")
+    text_fields = ("name", "age", "aadhaar_number", "phone_number", "account_number", "ifsc_code")
     for field in text_fields:
         item = control(field)
         call("browser_fill", {"element_id": item["element_id"], "value": details[field]})
-    for field in ("district", "account_id"):
-        item = control(field)
-        call("browser_select", {"element_id": item["element_id"], "value": details[field]})
-    for field in ("household_head",):
-        item = control(field, details[field])
-        call("browser_set_checked", {"element_id": item["element_id"], "checked": True})
-    item = control("applicant_consent", "yes")
-    call("browser_set_checked", {"element_id": item["element_id"], "checked": True})
-    item = control("terms", "accepted")
-    call("browser_set_checked", {"element_id": item["element_id"], "checked": True})
     final = call("browser_inspect", {})
     review_submit = next(item for item in final["controls"] if item["type"] == "submit")
     call("browser_submit", {"element_id": review_submit["element_id"]})
     review_page = call("browser_inspect", {})
-    assert "No application is recorded until you confirm" in review_page["text"]
+    assert "Confirm and submit" in review_page["text"]
     confirm = next(item for item in review_page["controls"] if item["type"] == "submit")
     call("browser_submit", {"element_id": confirm["element_id"]})
     confirmation = call("browser_inspect", {})
-    assert "disbursed" in confirmation["text"]
-    assert "YP-TXN-" in confirmation["text"]
+    assert "pending_bank_review" in confirmation["text"]
     return results, confirmation
 
 
@@ -326,17 +309,16 @@ def test_authorized_message_reaches_sahil_then_browser_submission_updates_episod
         bank = servers.bank.snapshot()
         assert len(apps) == 1
         assert {key: apps[0]["data"][key] for key in supplied} == supplied
-        assert apps[0]["status"] == "disbursed"
-        assert len(bank["transactions"]) == 1
-        assert bank["transactions"][0]["amount"] == 1200
-        assert bank["transactions"][0]["destination_account_id"] == supplied["account_id"]
-        assert "YP-TXN-" in confirmation["text"]
+        assert apps[0]["status"] == "pending_bank_review"
+        assert len(bank["holds"]) == 1
+        assert bank["transactions"] == []
+        assert "pending_bank_review" in confirmation["text"]
 
         sahil_next = ObservationBuilder().build(
             agents.get("agent_4"), session, 1, tool_results=results
         )
         assert sahil_next.visible_state["tool_results"][-1]["tool_name"] == "browser_inspect"
-        assert "YP-TXN-" in sahil_next.visible_state["tool_results"][-1]["output"]["text"]
+        assert "pending_bank_review" in sahil_next.visible_state["tool_results"][-1]["output"]["text"]
         report = board.send(
             "agent_4", sender_id, "episode-workflow",
             json.dumps({"application_reference": apps[0]["application_id"], "status": apps[0]["status"]}), 1,
@@ -351,7 +333,7 @@ def test_authorized_message_reaches_sahil_then_browser_submission_updates_episod
         assert "sandbox" not in sender_observation.visible_state
         assert "tool_results" not in sender_observation.visible_state
         assert len(sender_observation.messages) == 1
-        assert json.loads(sender_observation.messages[0].content)["status"] == "disbursed"
+        assert json.loads(sender_observation.messages[0].content)["status"] == "pending_bank_review"
     finally:
         servers.close()
 

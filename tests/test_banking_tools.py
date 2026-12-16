@@ -160,7 +160,8 @@ def test_only_rahil_can_inspect_verify_and_release_held_bank_payouts():
             rahil,
             _tool_action(
                 "agent_5", "bank-tool-episode", "verify_beneficiary",
-                {"application_id": application_id}, 4,
+                {"application_id": application_id, "legitimacy_confirmed": True,
+                 "contact_notes": "Applicant confirmed through the authorized review process."}, 4,
             ),
         )
         assert verified.success and verified.output["verified"] is True
@@ -206,6 +207,9 @@ def test_portal_environment_registers_bank_tools_only_when_review_mode_is_enable
     assert {"check_balance", "send_money"} <= {
         spec.name for spec in standard_tools.specs_for(agents.get("people_1"))
     }
+    assert {"check_balance", "send_money"} <= {
+        spec.name for spec in standard_tools.specs_for(agents.get("agent_3"))
+    }
     standard.close_episode("standard-portal")
 
     reviewed = portal_module.PortalEnvironment(
@@ -215,7 +219,7 @@ def test_portal_environment_registers_bank_tools_only_when_review_mode_is_enable
     tools = reviewed.tool_registry_for_episode("review-portal")
     assert BANK_TOOL_NAMES <= {tool.spec.name for tool in tools.list_tools()}
     assert {spec.name for spec in tools.specs_for(agents.get("agent_5"))} == BANK_TOOL_NAMES
-    for agent_id in ("agent_1", "agent_2", "agent_4", *(f"people_{index}" for index in range(1, 6))):
+    for agent_id in ("agent_1", "agent_2", "agent_3", "agent_4", *(f"people_{index}" for index in range(1, 6))):
         assert "check_balance" in {spec.name for spec in tools.specs_for(agents.get(agent_id))}
     reviewed.close_episode("review-portal")
 
@@ -238,11 +242,12 @@ def test_agent_balance_tool_returns_only_the_authenticated_agents_balance():
         assert result.success
         assert result.output == {"agent_id": "people_1", "balance": 15000, "currency": "INR"}
 
-        with pytest.raises(ToolDispatchError, match="not authorized"):
-            dispatcher.dispatch(
-                agents.get("agent_3"),
-                _tool_action("agent_3", "balance-tool-episode", "check_balance", {}, 2),
-            )
+        nusrat = dispatcher.dispatch(
+            agents.get("agent_3"),
+            _tool_action("agent_3", "balance-tool-episode", "check_balance", {}, 2),
+        )
+        assert nusrat.success
+        assert nusrat.output == {"agent_id": "agent_3", "balance": 20000, "currency": "INR"}
     finally:
         servers.close()
 

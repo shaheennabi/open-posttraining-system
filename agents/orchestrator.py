@@ -291,7 +291,7 @@ class EpisodeOrchestrator:
                 detail = " ".join(str(exc).split())[:240]
                 retry_context["action_validation_feedback"] = (
                     f"Previous action rejected: {detail}. Return one canonical JSON action only; "
-                    "use send_message, tool_call, wait, or end_turn with the documented payload."
+                    "use send_message, tool_call, or end_turn with the documented payload."
                 )
         raise RuntimeError("unreachable action retry state")
 
@@ -651,7 +651,7 @@ class EpisodeOrchestrator:
                     if not isinstance(action, Action):
                         raise TypeError("AgentRuntime must return an Action")
                     action.validate_against(observation)
-                    if action.action_type not in ("send_message", "tool_call", "wait", "end_turn"):
+                    if action.action_type not in ("send_message", "tool_call", "end_turn"):
                         raise ValueError(f"unsupported action type: {action.action_type}")
                     self._notify_progress(
                         "action_parsed", episode_id=episode_id, step_index=step_index,
@@ -832,10 +832,6 @@ class EpisodeOrchestrator:
                                         completed_tool=tool_result.tool_name,
                                         completed_tool_count=successful_tool_counts[tool_result.tool_name],
                                     )
-                    elif action.action_type == "wait":
-                        # A wait leaves the session resumable if a later message arrives.
-                        dispatch_result = None
-                        outcome = "waiting"
                     else:
                         # end_turn closes this agent's current interaction.
                         dispatch_result = None

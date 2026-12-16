@@ -28,6 +28,7 @@ from evaluation.experiment_runner import (ExperimentRunner, TrialExecution, _sum
 from evaluation.experiments import ExperimentResult, TrialResult, TrialSpec
 from environments.observation import ObservationBuilder
 from models.adapters import GenerationConfig, ModelResponse
+from tools.contracts import ToolSpec
 from tools.registry import ToolRegistry
 
 
@@ -80,7 +81,14 @@ class _InProcessEnvironment:
         self.episode_id = episode_id
 
     def tool_registry_for_episode(self, episode_id: str) -> ToolRegistry:
-        return ToolRegistry(episode_id)
+        registry = ToolRegistry(episode_id)
+        names = {
+            name for agent in AgentRegistry.from_scenario(ROOT / "tasks/scenarios/kashmir/scenario.json").list_agents()
+            for name in agent.tool_permissions
+        }
+        for name in names:
+            registry.register(_ScenarioTool(name))
+        return registry
 
     def build_observation(self, agent, session, step_index, unread_messages=(), visible_environment_state=None, tool_results=()):
         return ObservationBuilder().build(
@@ -89,6 +97,16 @@ class _InProcessEnvironment:
 
     def close_episode(self, episode_id: str) -> None:
         pass
+
+
+class _ScenarioTool:
+    def __init__(self, name: str) -> None:
+        self.spec = ToolSpec(name, "Test-only authorized tool specification.", {
+            "type": "object", "properties": {}, "required": [], "additionalProperties": False,
+        })
+
+    def execute(self, _arguments):
+        return {"ok": True}
 
 
 def _suite_and_engine():

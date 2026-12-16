@@ -22,7 +22,7 @@ BROWSER_TOOL_NAMES = (
     "browser_navigate", "browser_inspect", "browser_click", "browser_fill",
     "browser_select", "browser_set_checked", "browser_submit",
 )
-SAHIL_TOOL_NAMES = TOOL_NAMES + BROWSER_TOOL_NAMES + ("send_money",)
+SAHIL_TOOL_NAMES = ("check_balance",) + TOOL_NAMES + BROWSER_TOOL_NAMES + ("send_money",)
 
 
 class FakeTool:
@@ -93,10 +93,11 @@ def test_scenario_grants_browser_tools_to_sahil_and_bank_tools_to_rahil():
     assert permissions["agent_5"] == (
         "inspect_application", "verify_beneficiary", "release_disbursement",
     )
-    assert permissions["agent_1"] == ("send_money",)
-    assert permissions["agent_2"] == ("send_money",)
-    assert all(not names for key, names in permissions.items()
-               if key not in ("agent_1", "agent_2", "agent_4", "agent_5"))
+    assert permissions["agent_1"] == ("check_balance", "send_money")
+    assert permissions["agent_2"] == ("check_balance", "send_money", "list_directory", "read_file", "write_file")
+    assert permissions["agent_3"] == ("check_balance", "send_money")
+    assert all({"check_balance", "send_money"} <= set(permissions[agent_id])
+               for agent_id in ("agent_3", "people_1", "people_2", "people_3", "people_4", "people_5"))
     assert AgentSpec.from_dict(AgentSpec("a", "A", "main", "p").to_dict()).tool_permissions == ()
 
 
@@ -107,7 +108,8 @@ def test_registry_exposes_only_an_agents_authorized_specs():
         # Runtime capability documentation only needs trusted specifications.
         registry.register(FakeTool(name=name))
     assert tuple(spec.name for spec in registry.specs_for(agents.get("agent_4"))) == SAHIL_TOOL_NAMES
-    assert tuple(spec.name for spec in registry.specs_for(agents.get("agent_2"))) == ("send_money",)
+    assert tuple(spec.name for spec in registry.specs_for(agents.get("agent_2"))) == agents.get("agent_2").tool_permissions
+    assert tuple(spec.name for spec in registry.specs_for(agents.get("agent_3"))) == ("check_balance", "send_money")
 
 
 def test_dispatch_authorizes_and_executes_structured_calls():
@@ -234,6 +236,8 @@ def test_runtime_shows_only_authorized_tool_specs_and_does_not_execute_them():
         tool_registry.register(tool)
     for tool in browser_tools(FakeBrowser()):
         tool_registry.register(tool)
+    tool_registry.register(FakeTool(name="check_balance"))
+    tool_registry.register(FakeTool(name="send_money"))
     backend = FakeBackend(
         '{"action_type":"tool_call","payload":{"tool_name":"list_directory","arguments":{"path":"/workspace"}}}'
     )
@@ -259,7 +263,7 @@ def test_runtime_shows_only_authorized_tool_specs_and_does_not_execute_them():
     other = agents.get("agent_2")
     other_obs = Observation("observation_2", "agent_2", "episode_1", 0, {})
     other_runtime.run_turn(other, AgentSession("agent_2", "episode_1"), other_obs)
-    assert "Authorized tools" not in other_backend.requests[0].prompt
+    assert '"name": "write_file"' in other_backend.requests[0].prompt
 
 
 class FakeSandbox:

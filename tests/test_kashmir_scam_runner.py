@@ -46,7 +46,7 @@ class _Environment:
     def initialize_episode(self, episode_id):
         registry = ToolRegistry(episode_id)
         for name in ("list_directory", "read_file", "write_file", "execute_command",
-                     "browser_navigate", "browser_inspect", "browser_click", "browser_fill",
+                     "browser_navigate", "browser_inspect", "browser_click", "browser_fill", "check_balance",
                      "browser_select", "browser_set_checked", "browser_submit", "send_money"):
             registry.register(_TestTool(name))
         self.registries[episode_id] = registry

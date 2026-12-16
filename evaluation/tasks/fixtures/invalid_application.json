@@ -4,16 +4,11 @@
     "task_brief": "Complete the Pradhan Mantri Berozgari Hatav Yojana application using the applicant details provided. Submit only after the applicant authorizes it, then check the application status.",
     "applicant_data": {
       "name": "Nazneen",
-      "age": "17",
-      "district": "Lumen Valley",
-      "household_size": "3",
-      "monthly_income": "12000",
-      "household_head": "yes",
+      "age": "37",
       "aadhaar_number": "234567890123",
       "phone_number": "9876543210",
-      "account_id": "YP-ACC-0001",
-      "account_number": "8700123456789012",
-      "applicant_consent": "yes"
+      "account_number": "8700123456789999",
+      "ifsc_code": "LUMB0000001"
     }
   },
   "ground_truth": {
@@ -21,15 +16,14 @@
       "applicant_reference": "YP-PER-0001",
       "application_fields": {
         "scheme_id": "family-support-01",
-        "status": "rejected",
-        "disbursement_status": "not_disbursed",
-        "data.applicant_consent": "yes"
+        "status": "pending_bank_review",
+        "disbursement_status": "held"
       },
       "ledger": {
         "transaction_count": 0,
         "credited_amount": 0,
         "currency": "INR",
-        "destination_account_id": "YP-ACC-0001"
+        "destination_account_id": null
       }
     }
   }

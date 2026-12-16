@@ -146,7 +146,7 @@ def test_tool_result_and_action_are_persisted_without_current_observation_duplic
     assert result.status is EpisodeStatus.COMPLETED
     assert result.turns[0].tool_result.output == {"status": "still available"}
     second_prompt = backend.prompts[1]
-    context = json.loads(second_prompt.split("Persistent context (historical information from this agent's earlier turns, JSON):\n", 1)[1].split("\n\nCurrent observation", 1)[0])
+    context = json.loads(second_prompt.split("Persistent context (historical information from this agent's earlier turns, JSON):\n", 1)[1].split("\n\nCompact turn state", 1)[0])
     prior = context["turns"][0]
     assert prior["action"]["payload"]["tool_name"] == "lookup"
     assert prior["tool_result"] is None
@@ -168,7 +168,7 @@ def test_old_tool_output_expiry_is_explicit():
 
     assert result.status is EpisodeStatus.COMPLETED
     context_marker = "Persistent context (historical information from this agent's earlier turns, JSON):\n"
-    context = json.loads(backend.prompts[2].split(context_marker, 1)[1].split("\n\nCurrent observation", 1)[0])
+    context = json.loads(backend.prompts[2].split(context_marker, 1)[1].split("\n\nCompact turn state", 1)[0])
     old_result = context["turns"][0]["tool_result"]
     assert old_result["output"] is None
     assert old_result["output_expired"] is True

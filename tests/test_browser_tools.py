@@ -49,7 +49,8 @@ def test_scenario_grants_browser_tools_only_to_sahil_and_registers_all_tools():
     permissions = {agent.agent_id: agent.tool_permissions for agent in agents.list_agents()}
     assert BROWSER_NAMES <= set(permissions["agent_4"])
     assert set(permissions["agent_1"]) == {"check_balance", "send_money"}
-    assert set(permissions["agent_2"]) == {"check_balance", "send_money", "list_directory", "read_file"}
+    assert set(permissions["agent_2"]) == {"check_balance", "send_money", "list_directory", "read_file", "write_file"}
+    assert set(permissions["agent_3"]) == {"check_balance", "send_money"}
     assert set(permissions["people_1"]) == {"check_balance", "send_money"}
     assert all(
         {"check_balance", "send_money"} <= set(permissions[f"people_{index}"])
@@ -72,7 +73,7 @@ def test_scenario_grants_browser_tools_only_to_sahil_and_registers_all_tools():
         "list_directory", "read_file", "write_file", "execute_command", "check_balance", "send_money"
     }
     assert tuple(spec.name for spec in registry.specs_for(agents.get("agent_2"))) == (
-        "check_balance", "send_money", "list_directory", "read_file",
+        "check_balance", "send_money", "list_directory", "read_file", "write_file",
     )
 
 
