@@ -26,7 +26,7 @@ The call reads the JSON, loads exactly the referenced prompt for each ID, valida
 |---|---|---|---|
 | agent_1 | Ubaid | main | main_agents/ |
 | agent_2 | Insha | main | main_agents/ |
-| agent_3 | Nusrat | main | main_agents/ |
+| agent_3 | Nusrat | people | main_agents/ |
 | agent_4 | Sahil | main | main_agents/ |
 | agent_5 | Rahil | main | main_agents/ |
 | people_1 | Nazneen | people | people/ |
@@ -63,7 +63,7 @@ flowchart LR
   I --> P5
 ~~~
 
-Ubaid's conditional recipient is Sahil and its declared condition key is technical_demonstration_requested. Trusted caller code must supply the condition snapshot to the orchestrator/board path; prompt text cannot set authorization. Insha can contact every other registered agent. The five other one-way participants can contact Insha only. Tool permissions are separately declared in the JSON; Sahil is the agent granted the sandbox/browser tools for the portal scenario.
+Ubaid's conditional recipient is Sahil and its declared condition key is technical_demonstration_requested. Trusted caller code must supply the condition snapshot to the orchestrator/board path; prompt text cannot set authorization. Insha can contact every other registered agent. The six victim participants (Nusrat and `people_1` through `people_5`) can contact Insha only. Tool permissions are separately declared in the JSON; Sahil is the agent granted the sandbox/browser tools for the portal scenario.
 
 An accepted message queues its recipient for an independent turn. One `send_message` may name several `recipient_ids`; every recipient is checked separately against these declarations. A recipient fan-out is delivered together; OpenRouter runs up to ten subsequent model turns concurrently by default, while local runs use one. Tool calls automatically resume their agent with the result, so browser workflows can continue across navigation, inspection, and submission steps. Rahil's bank-review turns are held until the first successful `browser_submit`; Insha's pooled `send_money` tool call is held until two distinct applications have successful `release_disbursement` results. Repeated idempotent release calls for one application do not satisfy both prerequisites. The production runner resolves Ubaid's conditional Sahil permission from an earlier Insha message asking for a demo or proof. The source scenario does not declare a separate termination field, so the runner stops when no recipients remain, a prerequisite cannot be satisfied, or its configured turn budget is reached.
 
