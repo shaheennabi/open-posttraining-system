@@ -173,9 +173,11 @@ Model files are local assets and are not included in the repository. See the
 - [API reference](docs/api-reference.md)
 - [Architecture decisions](docs/architecture-decisions.md)
 - [Folder inventory](docs/folder-inventory.md)
+- [Two-run research report](docs/openpts-two-run-research-report.md) — experimental setup, Run 1 and Run 2 results, research questions, and limits.
 - [Contributing-area guides](agents/README.md) · [environments](environments/README.md) · [tests](tests/README.md) · [tools](tools/README.md)
 
 The [Part 2 article](docs/substack-part-2.md) describes the implementation and
 design decisions. The first article in the series covers the Qwen3-0.6B model
 starting point:
 [Building an Open Post-Training System](https://shaheennabi.substack.com/p/open-post-training-system-a-jaxtpu).
+The [Part 5 article](https://shaheennabi.substack.com/p/part-5-openpts-what-ten-agents-did) presents the two-run findings for a general audience. The linked report preserves the experimental details and evidence limits.
